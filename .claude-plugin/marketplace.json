@@ -9,7 +9,7 @@
     {
       "name": "solr-dev",
       "source": "./",
-      "description": "Skills for Apache Solr development: backport, backport-discover, solr-ci-triage, solr-fucit-flaky-tests, branch-commit-msg."
+      "description": "Skills for Apache Solr development: backport, backport-discover, solr-ci-triage, solr-fucit-flaky-tests, branch-commit-msg, pr-judgements."
     }
   ]
 }
