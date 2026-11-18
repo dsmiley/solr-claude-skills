@@ -86,6 +86,5 @@ builds (environmental), not per-test flakiness.
 - `GET /api/tests/containers` (same params as `/api/tests/cases`) aggregates at class level;
   prefer it when hunting suite-level (`classMethod` / `@BeforeClass` / `@AfterClass`) failures,
   which show every *method* as passed and so are invisible in method-level outcomes.
-- **Crave and other unauthenticated builds never publish scans**
-  (`publishing.onlyIf { it.authenticated }`), so crave test runs are invisible here; fetch
-  their logs via `crave getlog --jobID <N>` instead.
+- **Unauthenticated builds never publish scans**
+  (`publishing.onlyIf { it.authenticated }`), so they are invisible here.

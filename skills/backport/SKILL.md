@@ -731,23 +731,14 @@ job runs) are a separate Gradle task, `./gradlew integrationTests` (~15 min loca
 the backported commits touch the CLI, `bin/solr` scripts, or packaging, or when asked; it isn't
 part of `test`. Abbreviations like `itest` aren't valid Gradle task names.
 
-Crave mechanics (only when `test_all_command` uses `crave`/`cravex`): the build runs *remotely* -- the local CLI is just a launcher/follower, and
-the remote job keeps running even if the local command is backgrounded or killed. Get the job
-ID from `cravex list` (shows "Your active jobs" plus a SUCCESSFUL/FAILED history); fetch a
-finished job's full log with `cravex getlog --jobID <N>` (save to a file, it's large). Crave
-workers don't publish authenticated Develocity scans, so these runs are invisible to
-Develocity.
-
 On test failures: **triage before treating anything as a regression.** Check each failing test
 against fleet history (solr-fucit-flaky-tests skill for fucit.org rates; solr-ci-triage skill
 for Develocity per-branch history) and note the machine's health (wall time vs. a typical run;
-suite-teardown `classMethod` timeouts are a classic contended-machine signature). Crave workers
-vary widely -- an entire batch of failures can be environmental. If all failures are
+suite-teardown `classMethod` timeouts are a classic contended-machine signature). A whole batch of failures can be environmental. If all failures are
 known-flaky or environment-shaped, say so and offer a re-run; only unexplained failures block.
 Leave the working tree as-is and tell the user how to inspect
 (`git status`, `./gradlew :solr:core:test --tests …` for re-running a single test). Re-run
-individual tests locally with plain `./gradlew`, not through `test_all_command` -- a remote
-runner's queueing overhead only pays off for the full suite.
+individual tests locally with plain `./gradlew`.
 
 In the summary (D6), report tests as: `not run` / `passed (phase A only)` /
 `passed (phase A+B)` / `running (phase B, background)` / `failed (phase A)` / `failed (phase B)`.
