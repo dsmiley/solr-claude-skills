@@ -726,6 +726,12 @@ carry on to D6 reporting tests as `running (phase B, background)`; when the task
 the output file and report the result (and do the failure triage below). Don't run other Gradle
 tasks in the same checkout while a local run is going.
 
+Never append `; echo rc=$?` (or anything else) after the Gradle command: the task's exit code
+would then be the echo's, and the completion notification reports `exit code 0` even when tests
+failed. Run the bare command so its own exit code propagates. Regardless, never infer pass/fail
+from the notification alone: confirm in the output file (`BUILD SUCCESSFUL` vs `BUILD FAILED` /
+`tests completed, N failed`) before reporting `passed`.
+
 Integration tests (the BATS suite in `solr/packaging`, what the `Solr-TestIntegration-*` Jenkins
 job runs) are a separate Gradle task, `./gradlew integrationTests` (~15 min locally). Run it when
 the backported commits touch the CLI, `bin/solr` scripts, or packaging, or when asked; it isn't
