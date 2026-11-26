@@ -14,6 +14,7 @@ Not affiliated with or endorsed by the Apache Software Foundation.
 | `backport-discover` | Report-only backport triage: discover pending commits, refresh GitHub PR milestone metadata, and select what's safely backportable right now (CI-gated). No execution. |
 | `solr-ci-triage` | Investigate Jenkins build failures on ci-builds.apache.org and check per-test flaky history via the Develocity API. |
 | `solr-fucit-flaky-tests` | Check a test's CI failure/flakiness trend using fucit.org's Jenkins report aggregator (history back to 2017). |
+| `asf-lists` | Search ASF mailing-list archives (lists.apache.org) and link threads, e.g. dev@solr discussions and votes. |
 | `branch-commit-msg` | Summarize the current branch's commits vs. `main` into one commit message, copied to the clipboard. |
 | `write-changelog` | Generate a changelog YAML entry (via the `writeChangelog` / `writeChangelogPr` Gradle tasks) for the current branch or a given PR, customize its title and type, strip the comment block, and git-add it. |
 | `pr-judgements` | Run the LLM PR-triage judgements (changelog, Ref Guide, upgrade notes, tests, Jira) on the current branch or a PR URL, using the agent or an llm.apache.org key. |
