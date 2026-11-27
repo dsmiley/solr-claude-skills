@@ -738,7 +738,7 @@ the backported commits touch the CLI, `bin/solr` scripts, or packaging, or when 
 part of `test`. Abbreviations like `itest` aren't valid Gradle task names.
 
 On test failures: **triage before treating anything as a regression.** Check each failing test
-against fleet history (solr-fucit-flaky-tests skill for fucit.org rates; solr-ci-triage skill
+against fleet history (solr-test-history-fucit skill for fucit.org rates; solr-test-history-develocity skill
 for Develocity per-branch history) and note the machine's health (wall time vs. a typical run;
 suite-teardown `classMethod` timeouts are a classic contended-machine signature). A whole batch of failures can be environmental. If all failures are
 known-flaky or environment-shaped, say so and offer a re-run; only unexplained failures block.

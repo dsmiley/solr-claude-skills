@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Solr CI triage: Jenkins build failures + Develocity per-test history.
+"""Solr CI test history: Jenkins build failures + Develocity per-test history.
 
 Subcommands:
   failures [--job JOB] [--build N|latest]   Failed tests in a Jenkins build, with changeset.
@@ -103,38 +103,6 @@ def cmd_failures(args):
         for c in s.get("cases", [])
         if c.get("status") in FAILED_STATUSES
     ]
-    print(json.dumps(out, indent=2))
-
-
-# ---------- jira ----------
-
-
-def cmd_jira(args):
-    # last capitalized segment = class name (strips both package and .method suffix)
-    term = next((s for s in reversed(args.term.split(".")) if s[:1].isupper()), args.term)
-    params = urllib.parse.urlencode(
-        {
-            "jql": f'project = SOLR AND text ~ "{term}" ORDER BY updated DESC',
-            "fields": "key,summary,status,resolution,updated",
-            "maxResults": args.max,
-        }
-    )
-    data = fetch_json(f"https://issues.apache.org/jira/rest/api/2/search?{params}")
-    out = {
-        "term": term,
-        "total": data.get("total"),
-        "issues": [
-            {
-                "key": i["key"],
-                "url": f"https://issues.apache.org/jira/browse/{i['key']}",
-                "status": i["fields"]["status"]["name"],
-                "resolution": (i["fields"].get("resolution") or {}).get("name"),
-                "updated": i["fields"]["updated"][:10],
-                "summary": i["fields"]["summary"],
-            }
-            for i in data.get("issues", [])
-        ],
-    }
     print(json.dumps(out, indent=2))
 
 
@@ -244,11 +212,6 @@ def main():
     h.add_argument("--days", type=int, default=28)
     h.add_argument("--scans", action="store_true", help="include failed/flaky build-scan URLs")
     h.set_defaults(func=cmd_history)
-
-    j = sub.add_parser("jira", help="search SOLR JIRA issues mentioning a test class")
-    j.add_argument("term", help="Class name or FQCN (package is stripped)")
-    j.add_argument("--max", type=int, default=10)
-    j.set_defaults(func=cmd_jira)
 
     args = ap.parse_args()
     args.func(args)

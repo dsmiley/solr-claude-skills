@@ -12,8 +12,9 @@ Not affiliated with or endorsed by the Apache Software Foundation.
 |-------|--------------|
 | `backport` | Cherry-pick commits from `main` to a release branch with LLM-assisted conflict resolution and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Give it commit hashes, or no args to triage-and-execute. |
 | `backport-discover` | Report-only backport triage: discover pending commits, refresh GitHub PR milestone metadata, and select what's safely backportable right now (CI-gated). No execution. |
-| `solr-ci-triage` | Investigate Jenkins build failures on ci-builds.apache.org and check per-test flaky history via the Develocity API. |
-| `solr-fucit-flaky-tests` | Check a test's CI failure/flakiness trend using fucit.org's Jenkins report aggregator (history back to 2017). |
+| `solr-flaky-test` | Investigate a flaky/failing test end to end: stop if it's already reported or recently fixed (JIRA, PRs, commits); else analyze its CI history and point to repro docs. |
+| `solr-test-history-develocity` | Test-history data source: Jenkins build test reports and per-test outcomes via the Develocity API (~28 days, per-branch). |
+| `solr-test-history-fucit` | Test-history data source: fucit.org's Jenkins report aggregator (failure rates, newly-flaky tests, history back to 2017). |
 | `asf-lists` | Search ASF mailing-list archives (lists.apache.org) and link threads, e.g. dev@solr discussions and votes. |
 | `branch-commit-msg` | Summarize the current branch's commits vs. `main` into one commit message, copied to the clipboard. |
 | `write-changelog` | Generate a changelog YAML entry (via the `writeChangelog` / `writeChangelogPr` Gradle tasks) for the current branch or a given PR, customize its title and type, strip the comment block, and git-add it. |
@@ -29,10 +30,10 @@ Not affiliated with or endorsed by the Apache Software Foundation.
 ## Requirements
 
 - `python3` (standard library only; no pip installs)
-- [`gh`](https://cli.github.com/) CLI, authenticated — used by `backport`, `backport-discover`.
+- [`gh`](https://cli.github.com/) CLI, authenticated — used by `backport`, `backport-discover`, `solr-flaky-test`.
   Setting PR milestones needs Solr committer rights.
 - A git remote pointing at `apache/solr`, under any name; the backport skills find it by URL.
-- `DEVELOCITY_ACCESS_KEY` in the environment for `solr-ci-triage` Develocity queries,
+- `DEVELOCITY_ACCESS_KEY` in the environment for `solr-test-history-develocity` Develocity queries,
   formatted `develocity.apache.org=<key>`. Non-interactive shells don't source `~/.zshrc`,
   so the skill may `source ~/.zshrc` first.
 

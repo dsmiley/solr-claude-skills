@@ -1,9 +1,11 @@
 ---
-name: solr-fucit-flaky-tests
-description: Check the CI failure/flakiness status of Solr tests using fucit.org's solr-jenkins-reports aggregator (hossman's Jenkins report site). Use whenever the user asks whether a test is flaky, how often a test fails in CI/Jenkins, what the flakiest tests are lately, whether a test recently started failing (regression), the failure-rate trend of a test over time (per-test history archived back to 2017 — far longer than Develocity), or mentions fucit.org, "jenkins reports", or "BadApples". Works even if the user only names a test class and asks "does this fail in CI?".
+name: solr-test-history-fucit
+description: Solr CI test-history data source - fucit.org's solr-jenkins-reports aggregator (hossman's Jenkins report site, all Lucene/Solr Jenkins servers). Use when the user asks how often a test fails in CI, what the flakiest tests are lately, which tests recently became flaky, a test's failure-rate trend over time (archived back to 2017, far longer than Develocity), or mentions fucit.org, "jenkins reports", or "BadApples". To investigate a specific flaky test end to end (already reported? CI history, repro pointers), use solr-flaky-test.
 ---
 
-# Solr flaky-test status via fucit.org
+# Solr test history via fucit.org
+
+Scope is fucit.org data only; checking JIRA/PRs for existing reports belongs to `solr-flaky-test`.
 
 Base URL: `http://fucit.org/solr-jenkins-reports/`
 
@@ -104,7 +106,7 @@ for row in csv.reader(sys.stdin):
         c[m.group(1) if m else "?"] += 1
     print(f"{row[0]}.{row[1]}: {row[3]}/{row[4]}  by-branch: {dict(c)}")'
 ```
-Compare against per-branch *run counts* (fucit has none — use Develocity per-branch tags via the solr-ci-triage skill) before concluding one branch is flakier: main's jobs run far more often than release-branch jobs.
+Compare against per-branch *run counts* (fucit has none — use Develocity per-branch tags via the solr-test-history-develocity skill) before concluding one branch is flakier: main's jobs run far more often than release-branch jobs.
 
 ## Caveats
 
