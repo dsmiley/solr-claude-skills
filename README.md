@@ -17,6 +17,7 @@ Not affiliated with or endorsed by the Apache Software Foundation.
 | `solr-test-history-fucit` | Test-history data source: fucit.org's Jenkins report aggregator (failure rates, newly-flaky tests, history back to 2017). |
 | `asf-lists` | Search ASF mailing-list archives (lists.apache.org) and link threads, e.g. dev@solr discussions and votes. |
 | `branch-commit-msg` | Summarize the current branch's commits vs. `main` into one commit message, copied to the clipboard. |
+| `pr-merge-msg` | Suggest a squash-merge commit message for a PR (JIRA key, changelog-first body, API/config bullets, deduped Co-authored-by/Generated-by footers), copied to the clipboard. |
 | `write-changelog` | Generate a changelog YAML entry (via the `writeChangelog` / `writeChangelogPr` Gradle tasks) for the current branch or a given PR, customize its title and type, strip the comment block, and git-add it. |
 | `pr-judgements` | Run the LLM PR-triage judgements (changelog, Ref Guide, upgrade notes, tests, Jira) on the current branch or a PR URL, using the agent or an llm.apache.org key. |
 
