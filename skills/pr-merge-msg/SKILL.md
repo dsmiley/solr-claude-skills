@@ -1,8 +1,8 @@
 ---
 name: pr-merge-msg
-description: Suggest a squash-merge commit message for a GitHub PR (given its URL/number, or the current branch's PR) and copy it to the clipboard. Title line carries the JIRA key and trailing PR reference; body leads with the Solr changelog entry, adds bullets for notable API/config/refactor changes, and ends with Co-authored-by / Generated-by footers gathered from every commit. Use whenever the user is about to merge a PR, or asks for a "merge message", "squash message", or "commit message for this PR".
+description: Suggest a PR merge message for a GitHub PR (given its URL/number, or the current branch's PR) and copy it to the clipboard.  Use whenever the user is about to merge a PR, or asks for a "merge message", "squash message", or "commit message for this PR".
 user_invocable: true
-argument-hint: [pr-url-or-number]
+argument-hint: "[pr-url-or-number]"
 ---
 
 # pr-merge-msg
@@ -23,18 +23,17 @@ Produces the message a committer pastes into GitHub's "Squash and merge" box. Th
    ```
    <JIRA-KEY>: <Title> (#<PR>)
 
-   <Changelog title text, if a changelog entry exists>
+   <Body: usually one paragraph; two only for distinct topics, e.g. user-facing change vs. internal rationale>
 
-   <Optional: 1–3 sentences of why/what, only if the changelog doesn't already say it>
-
-   - <bullet: new/changed API, param, config flag, sysprop, CLI option>
-   - <bullet: notable refactor>
+   - <optional bullets>
 
    <FOOTERS verbatim from the script>
    ```
-   - **Title line**: imperative or descriptive, concise (aim ≤ 72 chars before the ` (#N)`), matching the project's log style, e.g. `SOLR-3191: field exclusions in fl, e.g. fl=-title (#5321)`. Start with the JIRA key when one applies (from the PR title, branch, or changelog links); omit it if none. Always end with ` (#<PR number>)`. In local fallback with no PR, omit the reference and tell the user.
-   - **Changelog first**: when the PR adds a `changelog/unreleased/*.yml`, its `title:` text opens the body, unfolded into a single paragraph (YAML `>` folding means its line breaks are not real). It's written for end users, which is exactly what a reader of the commit wants first. Light trimming is fine; don't rewrite its meaning.
-   - **Bullets** only for things a future developer would grep for or be surprised by: new or changed public APIs/classes/methods, request params, config elements, system properties, CLI flags, removed/deprecated things, build changes (new/changed tasks, plugins, build flags; almost always worth a bullet, since build changes affect every developer), dependency changes (always list each added, removed, or version-changed dependency by name with old → new version, taken from `libs.versions.toml` or equivalent; ignore transitive-only lockfile churn unless notable), and notable refactors (renames, moved packages, extracted classes, changed signatures). Name the identifiers exactly, in backticks. Zero bullets is fine for a small PR; don't pad. Don't list tests, docs, or the changelog file.
+   - **Title line**: imperative or descriptive, concise (aim ≤ 72 chars before the ` (#N)`), matching the project's log style, e.g. `SOLR-3191: field exclusions in fl, e.g. fl=-title (#5321)`. Start with the JIRA key when one applies (from the PR title, branch, or changelog links); omit it if none. Always end with ` (#<PR number>)`. In local fallback with no PR, omit the reference and tell the user.  First word is a ~module/category like "SolrJ:", "S3:", "Docker:", "Tests:", "Build:", "CLI:", etc. with a colon, but can be omitted if it's very broad (e.g. in solr-core).  Next, use a verb like "Fixed", "Added", "Changed", "Optimized" or similar verb to describe the nature of the change. Then summarize the key user-facing change in a few words, often naming a specific parameter/handler/config/command a user hopefully understands.
+   - **Body**: the title is the headline; the body adds what the title couldn't fit: before/after behavior, scope, user impact, why. Write it as cohesive prose, in whatever order reads best.
+   - **Changelog as source**: when the PR adds a `changelog/unreleased/*.yml`, its `title:` is the best user-facing wording available, so use it freely: quote it, merge it into your own sentences, trim it, or drop parts the commit title already says. It needn't come first or stand alone. (YAML `>` folding means its line breaks are not real.)
+   - **No redundancy**: before finishing, check that each body sentence says something the title and earlier sentences don't. If the changelog title is basically the commit title, drop it. If the title says it all, a body-less message (title, bullets, footers) is fine.
+   - **Bullets** only for things a future developer would grep for or be surprised by: new or changed public APIs/classes/methods, request params, config elements, system properties, CLI flags, removed/deprecated things, build changes (new/changed tasks, plugins, build changes, dependency changes, and notable refactors (renames, moved packages, extracted classes, changed signatures). Name the identifiers exactly, without backticks. Zero bullets is fine for a small PR; don't pad. Don't list tests, docs, or the changelog file, or minutia.
    - **Footers**: copy the script's FOOTERS block exactly, preceded by one blank line. These come from trailers in every commit plus non-PR-author commit authors, deduplicated; GitHub would drop them otherwise. Don't invent footers or add a Claude attribution for writing this message.
    - **No soft newlines**: each paragraph and each bullet is one physical line, however long. Line breaks only separate the title, paragraphs, bullets, and footers. Git UIs wrap for display; hard wraps in the middle of a sentence look broken in GitHub's merge box.
    - No markdown headers, no emoji, no 🤖 prefix/footer (this is a commit message).
@@ -50,16 +49,11 @@ Produces the message a committer pastes into GitHub's "Squash and merge" box. Th
 ## Example
 
 ```
-SOLR-18685: SolrCloud: support FileSystemConfigSetService (#5384)
+SOLR-18608: Optimized stored field loading for fl globs in RTG and prefetch (#5298)
 
-SolrCloud now supports FileSystemConfigSetService (configSetService in solr.xml), loading the ConfigSet named by the collection's configName from the local file system. The Admin UI's "Files" view works with it too. Setting solr.configset.default.confdir to blank disables bootstrapping the _default ConfigSet.
-
-- `ConfigSetService` now resolves a SolrCloud core's ConfigSet name from its collection (moved from `ZkConfigSetService`)
-- `ShowFileRequestHandler` chooses ZooKeeper vs local files by the core's resource loader, not `isZooKeeperAware()`
-
-Co-authored-by: Claude Opus 5.5 <noreply@anthropic.com>
-Co-authored-by: Claude Sonnet 5.5 <noreply@anthropic.com>
+Real-time get with a partial glob (e.g. fl=title,other_*) loaded all stored fields, and standard search skipped lazy prefetch entirely for glob fl. Both now load only matching stored fields; prefetch keeps its DocValues substitution and adds highlight fields and the unique key.
 ```
+The changelog's "Optimize stored document fetch in RTG and in standard search's pre-fetch when globs are present" was dropped: the title already says it.
 
 ## Non-Solr repos
 
