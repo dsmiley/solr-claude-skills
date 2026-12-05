@@ -732,6 +732,9 @@ failed. Run the bare command so its own exit code propagates. Regardless, never 
 from the notification alone: confirm in the output file (`BUILD SUCCESSFUL` vs `BUILD FAILED` /
 `tests completed, N failed`) before reporting `passed`.
 
+Whether it passes or fails, report the full test run's duration (the `BUILD SUCCESSFUL in …` /
+`BUILD FAILED in …` line).
+
 Integration tests (the BATS suite in `solr/packaging`, what the `Solr-TestIntegration-*` Jenkins
 job runs) are a separate Gradle task, `./gradlew integrationTests` (~15 min locally). Run it when
 the backported commits touch the CLI, `bin/solr` scripts, or packaging, or when asked; it isn't
