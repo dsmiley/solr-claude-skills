@@ -622,7 +622,8 @@ know which change is being discussed before reading the rest of the question.
 
   Bare `@login`s are intended (they notify). Keep the obstacle to one or two sentences. Reply
   detection (T3c) does not depend on the wording, only on `asked_at`.
-- Show the draft; `AskUserQuestion` (header "Post on PR #N?") `Post` / `Edit first` / `Cancel`.
+- Put the full draft text inside the `AskUserQuestion` question itself -- never just a file path;
+  the user must not have to open a file to review it. `AskUserQuestion` (header "Post on PR #N?") `Post` / `Edit first` / `Cancel`.
   Posting is outward-facing, so never post without this approval. `Cancel` -> re-ask the original
   question without this option.
 - On `Post`: `gh pr comment <N> --body-file <scratchpad file>`; keep the returned comment URL.
