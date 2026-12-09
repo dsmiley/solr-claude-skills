@@ -119,6 +119,20 @@ If `reopened_skips` is non-empty, render `subject`, `target`, `reason`, `decided
 say: "These were skipped under a different milestone; they're proposed again in T7 unless skipped
 again." No prompt needed here.
 
+### T3c. Check replies to PR questions
+
+For every state-file subject whose `targets.<target>` entry has `asked` and status `deferred`,
+fetch comments newer than `asked.asked_at`:
+
+```bash
+gh pr view <pr> --json comments -q '.comments[] | select(.createdAt > "<asked_at>") | "\(.author.login): \(.body)"'
+```
+
+Render each reply (PR link, author, text) and, per commit, `AskUserQuestion` (header "PR reply")
+`Backport now` (re-propose in T7) / `Skip (permanent)` / `Still waiting`. No reply -> list as
+"awaiting reply" with age; nothing else. `Backport now` clears `asked` and sets status back to
+pending (delete the target entry) so T5 proposes it again.
+
 ### T4. Resolve ambiguous milestones
 
 Tell the user the committer scope in effect (`committer_filter`, or "everyone" if null).
@@ -516,6 +530,8 @@ If none, treat as a hard failure: stop the skill with the error output.
      for this subject, also set `entry["gh"]["milestone"]` to the new value in the same write (see
      T7) so this run's completion check sees it immediately rather than waiting on a future
      `--refresh`.
+   - **Ask on the PR** -- the user lacks the knowledge to decide; ask the PR's author/merger. See
+     "Ask on the PR branch" below. Always offer this option.
    - *(fallback, not primary)* **It does apply -- resolve normally** -- the determination was
      wrong; fall through to the standard conflict-resolution flow below.
    - *(fallback, not primary)* **Abort + stop** -- same as the standard abort branch.
@@ -544,6 +560,8 @@ know which change is being discussed before reading the rest of the question.
   cherry-pick, record the outcome as `not-applicable` (state `skip`, `kind: permanent`, with a
   one-line `reason` and `milestone_at_decision`), and continue the loop with the next commit.
   Distinct from **Abort + stop**: this only drops the one commit, the run keeps going.
+- **Ask on the PR** -- the user lacks the knowledge to decide; ask the PR's author/merger. See
+  "Ask on the PR branch" below. Always offer this option.
 - **Abort + stop** -- abort this commit and stop the loop entirely (earlier commits stay applied,
   this and all remaining commits stay `aborted`/`skipped` -- pending, re-proposed next run).
 
@@ -582,6 +600,35 @@ know which change is being discussed before reading the rest of the question.
   then reply here to continue."
 - Wait for the user to reply, then: `GIT_EDITOR=: git cherry-pick --continue`. Record as
   `resolved-by-mergetool`.
+
+**Ask on the PR branch** (from either question above):
+- Find the PR: trailing `(#NNNN)` in the subject, else
+  `gh pr list --search <sha> --state merged --json number`. No PR -> say so and re-ask without
+  this option.
+- `git cherry-pick --abort`. Get the PR author and merger logins:
+  `gh pr view <N> --json author,mergedBy`.
+- Draft the comment from this fixed template (consistency matters; don't restyle it). The
+  audience knows the PR but not this session:
+
+  ```
+  :robot: backport-bot: @<author> (cc @<merger> if different) -- backporting this to `<target>`; <concrete obstacle: conflicting files and why, or the missing prerequisite commit/PR with links>.
+
+  **Question:** <one specific question answerable in a line, e.g. "Should this go to `<target>` without <prereq>, or should <prereq> be backported too?">
+
+  Reply here; the next `/backport` run will pick up your answer.
+
+  🤖 Generated with [Claude Code](https://claude.com/claude-code)
+  ```
+
+  Bare `@login`s are intended (they notify). Keep the obstacle to one or two sentences. Reply
+  detection (T3c) does not depend on the wording, only on `asked_at`.
+- Show the draft; `AskUserQuestion` (header "Post on PR #N?") `Post` / `Edit first` / `Cancel`.
+  Posting is outward-facing, so never post without this approval. `Cancel` -> re-ask the original
+  question without this option.
+- On `Post`: `gh pr comment <N> --body-file <scratchpad file>`; keep the returned comment URL.
+- Record outcome `deferred` (state `deferred`, `reason: "asked on PR #N"`) with an extra
+  `asked: {"pr": N, "comment_url": "...", "asked_at": "<UTC ISO>"}` field on the per-target entry
+  (and `blocked_by` if a prerequisite was found). Continue the loop with the next commit.
 
 **Skip (final) branch:**
 - `git cherry-pick --abort`. Record this commit as `not-applicable` (state `skip`, `kind:
