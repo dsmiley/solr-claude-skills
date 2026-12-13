@@ -710,10 +710,13 @@ carry on to D6 reporting tests as `running (phase B, background)`; when the task
 the output file and report the result (and do the failure triage below). Don't run other Gradle
 tasks in the same checkout while a local run is going.
 
-Integration tests (the BATS suite in `solr/packaging`, what the `Solr-TestIntegration-*` Jenkins
-job runs) are a separate Gradle task, `./gradlew integrationTests` (~15 min locally). Run it when
-the backported commits touch the CLI, `bin/solr` scripts, or packaging, or when asked; it isn't
-part of `test`. Abbreviations like `itest` aren't valid Gradle task names.
+Integration tests (the CATS suites in `solr/packaging`, what the `Solr-TestIntegration-*` Jenkins
+job runs) are a separate Gradle task, `./gradlew integrationTests` (an alias for
+`./gradlew -p solr/packaging catsTests`; ~15 min locally). Run it when the backported commits touch
+the CLI, `bin/solr` scripts, or packaging, or when asked; it isn't part of `test`. To run one
+suite: `./gradlew -p solr/packaging catsTests --tests "*ZkTest"`. Abbreviations like `itest` aren't
+valid Gradle task names. `branch_9x` still runs the older BATS suite under `integrationTests` (no
+`catsTests` there); `integrationTests` is the task name that works on every branch.
 
 Crave mechanics (only when `test_all_command` uses `crave`/`cravex`): the build runs *remotely* -- the local CLI is just a launcher/follower, and
 the remote job keeps running even if the local command is backgrounded or killed. Get the job
