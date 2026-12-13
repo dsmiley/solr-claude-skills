@@ -119,6 +119,20 @@ If `reopened_skips` is non-empty, render `subject`, `target`, `reason`, `decided
 say: "These were skipped under a different milestone; they're proposed again in T7 unless skipped
 again." No prompt needed here.
 
+### T3c. Check replies to PR questions
+
+For every state-file subject whose `targets.<target>` entry has `asked` and status `deferred`,
+fetch comments newer than `asked.asked_at`:
+
+```bash
+gh pr view <pr> --json comments -q '.comments[] | select(.createdAt > "<asked_at>") | "\(.author.login): \(.body)"'
+```
+
+Render each reply (PR link, author, text) and, per commit, `AskUserQuestion` (header "PR reply")
+`Backport now` (re-propose in T7) / `Skip (permanent)` / `Still waiting`. No reply -> list as
+"awaiting reply" with age; nothing else. `Backport now` clears `asked` and sets status back to
+pending (delete the target entry) so T5 proposes it again.
+
 ### T4. Resolve ambiguous milestones
 
 Tell the user the committer scope in effect (`committer_filter`, or "everyone" if null).
@@ -252,6 +266,22 @@ git log --oneline <upstream>/<target> --grep "SOLR-XXXXX" --grep "#NNNN"
 
 Show any hits next to the candidate. Where a hit is clearly the same change, don't offer the
 commit: record it as `ported-different-subject` (write-back below) and say so.
+
+**Revert check.** Also look on the source branch for a later revert of each candidate (the
+subject-match above can't see it), and for candidates that are themselves reverts:
+
+```bash
+git log --oneline <upstream>/<source> --grep 'Revert ".*#NNNN' --grep "This reverts commit <sha>"
+```
+
+Advise per case, shown next to the candidate:
+- **Candidate and its revert are both pending:** recommend skipping both (`not-applicable`,
+  reason "reverted on main").
+- **Candidate already backported, its revert pending:** flag it prominently and recommend
+  backporting the revert -- the original is live on the target and was likely a mistake.
+- **Candidate is a revert whose original isn't on the target:** recommend skipping it.
+
+Never offer an original as a plain candidate while an un-backported revert of it exists.
 
 For each non-empty target, use `AskUserQuestion` (multiSelect, header "Backport to `<branch>`?")
 listing `<short-sha> <subject>` per commit, batching in groups of 4 if there are more than 4
@@ -500,6 +530,8 @@ If none, treat as a hard failure: stop the skill with the error output.
      for this subject, also set `entry["gh"]["milestone"]` to the new value in the same write (see
      T7) so this run's completion check sees it immediately rather than waiting on a future
      `--refresh`.
+   - **Ask on the PR** -- the user lacks the knowledge to decide; ask the PR's author/merger. See
+     "Ask on the PR branch" below. Always offer this option.
    - *(fallback, not primary)* **It does apply -- resolve normally** -- the determination was
      wrong; fall through to the standard conflict-resolution flow below.
    - *(fallback, not primary)* **Abort + stop** -- same as the standard abort branch.
@@ -528,6 +560,8 @@ know which change is being discussed before reading the rest of the question.
   cherry-pick, record the outcome as `not-applicable` (state `skip`, `kind: permanent`, with a
   one-line `reason` and `milestone_at_decision`), and continue the loop with the next commit.
   Distinct from **Abort + stop**: this only drops the one commit, the run keeps going.
+- **Ask on the PR** -- the user lacks the knowledge to decide; ask the PR's author/merger. See
+  "Ask on the PR branch" below. Always offer this option.
 - **Abort + stop** -- abort this commit and stop the loop entirely (earlier commits stay applied,
   this and all remaining commits stay `aborted`/`skipped` -- pending, re-proposed next run).
 
@@ -566,6 +600,36 @@ know which change is being discussed before reading the rest of the question.
   then reply here to continue."
 - Wait for the user to reply, then: `GIT_EDITOR=: git cherry-pick --continue`. Record as
   `resolved-by-mergetool`.
+
+**Ask on the PR branch** (from either question above):
+- Find the PR: trailing `(#NNNN)` in the subject, else
+  `gh pr list --search <sha> --state merged --json number`. No PR -> say so and re-ask without
+  this option.
+- `git cherry-pick --abort`. Get the PR author and merger logins:
+  `gh pr view <N> --json author,mergedBy`.
+- Draft the comment from this fixed template (consistency matters; don't restyle it). The
+  audience knows the PR but not this session:
+
+  ```
+  :robot: backport-bot: @<author> (cc @<merger> if different) -- backporting this to `<target>`; <concrete obstacle: conflicting files and why, or the missing prerequisite commit/PR with links>.
+
+  **Question:** <one specific question answerable in a line, e.g. "Should this go to `<target>` without <prereq>, or should <prereq> be backported too?">
+
+  Reply here; the next `/backport` run will pick up your answer.
+
+  🤖 Generated with [Claude Code](https://claude.com/claude-code)
+  ```
+
+  Bare `@login`s are intended (they notify). Keep the obstacle to one or two sentences. Reply
+  detection (T3c) does not depend on the wording, only on `asked_at`.
+- Put the full draft text inside the `AskUserQuestion` question itself -- never just a file path;
+  the user must not have to open a file to review it. `AskUserQuestion` (header "Post on PR #N?") `Post` / `Edit first` / `Cancel`.
+  Posting is outward-facing, so never post without this approval. `Cancel` -> re-ask the original
+  question without this option.
+- On `Post`: `gh pr comment <N> --body-file <scratchpad file>`; keep the returned comment URL.
+- Record outcome `deferred` (state `deferred`, `reason: "asked on PR #N"`) with an extra
+  `asked: {"pr": N, "comment_url": "...", "asked_at": "<UTC ISO>"}` field on the per-target entry
+  (and `blocked_by` if a prerequisite was found). Continue the loop with the next commit.
 
 **Skip (final) branch:**
 - `git cherry-pick --abort`. Record this commit as `not-applicable` (state `skip`, `kind:
@@ -710,6 +774,15 @@ carry on to D6 reporting tests as `running (phase B, background)`; when the task
 the output file and report the result (and do the failure triage below). Don't run other Gradle
 tasks in the same checkout while a local run is going.
 
+Never append `; echo rc=$?` (or anything else) after the Gradle command: the task's exit code
+would then be the echo's, and the completion notification reports `exit code 0` even when tests
+failed. Run the bare command so its own exit code propagates. Regardless, never infer pass/fail
+from the notification alone: confirm in the output file (`BUILD SUCCESSFUL` vs `BUILD FAILED` /
+`tests completed, N failed`) before reporting `passed`.
+
+Whether it passes or fails, report the full test run's duration (the `BUILD SUCCESSFUL in …` /
+`BUILD FAILED in …` line).
+
 Integration tests (the CATS suites in `solr/packaging`, what the `Solr-TestIntegration-*` Jenkins
 job runs) are a separate Gradle task, `./gradlew integrationTests` (an alias for
 `./gradlew -p solr/packaging catsTests`; ~15 min locally). Run it when the backported commits touch
@@ -718,23 +791,14 @@ suite: `./gradlew -p solr/packaging catsTests --tests "*ZkTest"`. Abbreviations 
 valid Gradle task names. `branch_9x` still runs the older BATS suite under `integrationTests` (no
 `catsTests` there); `integrationTests` is the task name that works on every branch.
 
-Crave mechanics (only when `test_all_command` uses `crave`/`cravex`): the build runs *remotely* -- the local CLI is just a launcher/follower, and
-the remote job keeps running even if the local command is backgrounded or killed. Get the job
-ID from `cravex list` (shows "Your active jobs" plus a SUCCESSFUL/FAILED history); fetch a
-finished job's full log with `cravex getlog --jobID <N>` (save to a file, it's large). Crave
-workers don't publish authenticated Develocity scans, so these runs are invisible to
-Develocity.
-
 On test failures: **triage before treating anything as a regression.** Check each failing test
-against fleet history (solr-fucit-flaky-tests skill for fucit.org rates; solr-ci-triage skill
+against fleet history (solr-test-history-fucit skill for fucit.org rates; solr-test-history-develocity skill
 for Develocity per-branch history) and note the machine's health (wall time vs. a typical run;
-suite-teardown `classMethod` timeouts are a classic contended-machine signature). Crave workers
-vary widely -- an entire batch of failures can be environmental. If all failures are
+suite-teardown `classMethod` timeouts are a classic contended-machine signature). A whole batch of failures can be environmental. If all failures are
 known-flaky or environment-shaped, say so and offer a re-run; only unexplained failures block.
 Leave the working tree as-is and tell the user how to inspect
 (`git status`, `./gradlew :solr:core:test --tests …` for re-running a single test). Re-run
-individual tests locally with plain `./gradlew`, not through `test_all_command` -- a remote
-runner's queueing overhead only pays off for the full suite.
+individual tests locally with plain `./gradlew`.
 
 In the summary (D6), report tests as: `not run` / `passed (phase A only)` /
 `passed (phase A+B)` / `running (phase B, background)` / `failed (phase A)` / `failed (phase B)`.
