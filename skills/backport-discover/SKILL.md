@@ -96,9 +96,10 @@ First, `overdue_no_milestone` -- independent of the committer scope, so the proc
 on any one committer noticing: pending commits older than 5 days that still have no milestone,
 from anyone. Each is reported once (the script flags it in the state file), so render DATE /
 AUTHOR / SUBJECT / PR and say this is a one-time heads-up that a milestone may have been
-forgotten; it isn't repeated next run and the commits stay in step 9's residual list. Then offer
-`AskUserQuestion` (header "Overdue", "Set milestones now" / "Leave for now"); on "Set milestones
-now", use the per-entry prompts below for these entries too.
+forgotten; it isn't repeated next run and the commits stay in step 9's residual list. Don't
+prompt: open each entry's PR (`https://github.com/apache/solr/pull/<N>`) in the browser
+(`browser_command` from the backport skill's configuration) so the user can set the milestone or
+leave it, then carry on without waiting. A later run's discover sweep picks up any change.
 
 For each entry in `ambiguous_pr` (has a PR number), `AskUserQuestion` (header "Milestone",
 options `9.x` / `10.x` / `11.x` / "Skip for now"). `AskUserQuestion` caps each question at 4
@@ -204,8 +205,8 @@ than the high-water-mark, not yet actionable." Informational only.
 
 ### 9. Needs-milestone list (residual)
 
-Anything still in `needs_milestone` after step 4 was either deferred ("Skip for now"), left alone
-at the overdue prompt, or outside this run's committer scope. Render: date, author, subject. Mention: rerun with `--all-committers`
+Anything still in `needs_milestone` after step 4 was either deferred ("Skip for now"), reported
+as overdue, or outside this run's committer scope. Render: date, author, subject. Mention: rerun with `--all-committers`
 to widen scope, or this skill again to answer the prompts.
 
 ### 10. Manual overrides (escape hatch)

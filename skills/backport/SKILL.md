@@ -142,8 +142,9 @@ process doesn't depend on any one committer noticing): pending commits older tha
 still have no milestone. Each is reported once (the script flags it in the state file), so render
 the table now -- DATE / AUTHOR / SUBJECT / PR -- and say these are a one-time heads-up that someone
 may have forgotten to set a milestone (it isn't repeated next run; they stay in T9's residual
-list). Then `AskUserQuestion` (header "Overdue", options "Set milestones now" / "Leave for now"). On
-"Set milestones now", run the per-entry prompts described below for these entries too.
+list). Don't prompt: open each entry's PR (`https://github.com/apache/solr/pull/<N>`) with
+`browser_command` (see Configuration) so the user can set the milestone or leave it, then carry
+on without waiting. A later run's discover sweep picks up any change.
 
 For each entry in `ambiguous_pr`, `AskUserQuestion` (header "Milestone", options `9.x` / `10.x` /
 `11.x` / "Skip for now"), batching in groups of 4 if there are more than 4 entries. If not
@@ -368,8 +369,7 @@ yet actionable." Informational only, no `AskUserQuestion`.
 
 ### T9. Needs-milestone list (residual)
 
-Anything still in `needs_milestone` after T4 was deferred ("Skip for now"), left alone at T4's
-overdue prompt, or outside this run's committer scope. Render: date, author, subject. Mention
+Anything still in `needs_milestone` after T4 was deferred ("Skip for now"), reported as overdue in T4, or outside this run's committer scope. Render: date, author, subject. Mention
 rerunning with `--all-committers` to widen scope.
 
 ### T10. Manual overrides (escape hatch)
