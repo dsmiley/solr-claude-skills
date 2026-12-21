@@ -611,7 +611,7 @@ know which change is being discussed before reading the rest of the question.
   audience knows the PR but not this session:
 
   ```
-  :robot: backport-bot: @<author> (cc @<merger> if different) -- backporting this to `<target>`; <concrete obstacle: conflicting files and why, or the missing prerequisite commit/PR with links>.
+  🤖 backport-bot: @<author> (cc @<merger> if different) -- backporting this to `<target>`; <concrete obstacle: conflicting files and why, or the missing prerequisite commit/PR with links>.
 
   **Question:** <one specific question answerable in a line, e.g. "Should this go to `<target>` without <prereq>, or should <prereq> be backported too?">
 
@@ -622,14 +622,15 @@ know which change is being discussed before reading the rest of the question.
 
   Bare `@login`s are intended (they notify). Keep the obstacle to one or two sentences. Reply
   detection (T3c) does not depend on the wording, only on `asked_at`.
-- Put the full draft text inside the `AskUserQuestion` question itself -- never just a file path;
-  the user must not have to open a file to review it. `AskUserQuestion` (header "Post on PR #N?") `Post` / `Edit first` / `Cancel`.
-  Posting is outward-facing, so never post without this approval. `Cancel` -> re-ask the original
-  question without this option.
-- On `Post`: `gh pr comment <N> --body-file <scratchpad file>`; keep the returned comment URL.
+- Never post the comment yourself: the user pastes it. Write the draft to a scratchpad file, copy
+  it to the clipboard (`pbcopy < <file>` on macOS, `xclip -selection clipboard` / `wl-copy` on
+  Linux), and open the PR with `browser_command` (see Configuration; the PR URL is
+  `https://github.com/apache/solr/pull/<N>`). Show the draft text in the reply too, and say it is
+  on the clipboard and the PR is open. No approval prompt is needed: nothing outward-facing
+  happens until the user pastes.
 - Record outcome `deferred` (state `deferred`, `reason: "asked on PR #N"`) with an extra
-  `asked: {"pr": N, "comment_url": "...", "asked_at": "<UTC ISO>"}` field on the per-target entry
-  (and `blocked_by` if a prerequisite was found). Continue the loop with the next commit.
+  `asked: {"pr": N, "asked_at": "<UTC ISO>"}` field on the per-target entry (and `blocked_by` if a
+  prerequisite was found). Continue the loop with the next commit.
 
 **Skip (final) branch:**
 - `git cherry-pick --abort`. Record this commit as `not-applicable` (state `skip`, `kind:
