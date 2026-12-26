@@ -508,7 +508,7 @@ This is the last step.
 
 A conflict that is hard to resolve goes to a PR on the user's fork for the original committer,
 and the run carries on without it. Easy resolutions are applied without asking. Setting
-`escalation_remote` is the user's standing permission to push `backport/<target>/*` branches to
+`escalation_remote` is the user's standing permission to push `backport/<target>/*` branches and to fast-forward `<target>` on
 that remote, to open, label, review, comment on and close PRs on that fork, and to add or
 remove the `bp:blocked` label and comment on `apache/solr` PRs as in "Mark blocked" -- nothing
 else.
@@ -625,7 +625,7 @@ any unpushed commit of this batch it depends on in the PR):
 
 ```bash
 git rebase --onto <upstream>/<target> <target> <branch>
-gh repo sync <fork> --branch <target>
+git push <escalation_remote> <upstream>/<target>:refs/heads/<target>   # fast-forward the fork
 git push <escalation_remote> <branch>
 gh pr create --repo <fork> --base <target> --head <branch> --label bp:needs-input --title "[backport <target> #<N>] <subject without its trailing (#N)>" --body-file <file>
 gh api repos/<fork>/pulls/<number>/reviews --method POST --input <review.json>

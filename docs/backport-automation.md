@@ -163,7 +163,7 @@ Age is measured from the commit's date on the source branch. Held commits are li
 
 ## 9. Daily run algorithm
 
-1. Sync fork `branch_10x` from apache (`gh repo sync`). Verify labels exist or abort.
+1. Sync fork `branch_10x` from apache (a plain `git push` of the apache ref). Verify labels exist or abort.
 2. Derive the pending set (section 4).
 3. For each commit, find its fork PR by branch name and act by label:
    - none: classify and cherry-pick (sections 5 and 6); create a PR only if escalating.
