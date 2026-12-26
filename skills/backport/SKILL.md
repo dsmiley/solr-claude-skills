@@ -91,7 +91,8 @@ If the target has a commit whose revert is pending, backport the revert and say 
 
 ### T4. Say what you're going to do
 
-Before changing anything, print the plan. Then proceed without waiting.
+Before changing anything, write the plan in your reply (tool output is not shown to the user).
+No git command that changes anything may come first. Then proceed without waiting.
 
 ```
 Backporting to branch_10x:
@@ -167,35 +168,25 @@ resolve.
 
 ### D4. Cherry-pick loop
 
-For each commit (oldest first), delegate to `cherrypick.sh` in auto mode:
+For each commit (oldest first), on `<target>`:
 
 ```bash
-dev-tools/scripts/cherrypick.sh -s -n -a -b <target> <sha>
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/backport/scripts/pick.py pick <sha> <target>
 ```
 
-Flags used:
-- `-s` -- skip precommit tests (step D5 owns testing)
-- `-n` -- skip git pull (step D3 already updated the branch)
-- `-a` -- auto-abort and exit non-zero on any conflict instead of going interactive
-- `-b <target>` -- single target branch
+Never run `git cherry-pick <sha>` yourself, and never edit files or commit while on `<target>`:
+the script keeps every conflict on a side branch.
 
-**Exit 0:** record this commit as `clean`. Continue to the next.
+- `clean` -- committed on `<target>`. Run D4a.
+- `already-applied` -- nothing to add. Record it and continue.
+- `conflict` -- you are now on the side `branch`, with the conflict in the tree; `<target>` is
+  untouched.
 
-**Non-zero:** inspect the output for the phrase "is now empty". If present, the commit's changes
-are already on the target branch (cherry-picked under a different SHA earlier). Run
-`git cherry-pick --skip` (if a cherry-pick is still in progress) or do nothing, then record this
-commit as `already-applied` and continue to the next.
+**To give up on a side branch** (every "drop the side branch" below):
 
-Otherwise, `cherrypick.sh` detected a conflict and aborted cleanly. Re-apply the same commit
-manually to re-enter the conflict state:
 ```bash
-git cherry-pick -x <sha>
+git cherry-pick --abort 2>/dev/null; git reset -q --hard && git switch <target> && git branch -D <branch>
 ```
-Confirm it's a real conflict (not some other failure) by checking for unmerged paths:
-```bash
-git diff --name-only --diff-filter=U
-```
-If none, treat as a hard failure: stop the skill with the error output.
 
 **Before resolving anything, run three cheap checks on the conflict:**
 
@@ -206,7 +197,7 @@ If none, treat as a hard failure: stop the skill with the error output.
    ```
    The same fix is often landed on release branches via a *separate PR* (different `(#NNNN)`
    suffix, so subject-matching missed it). A telltale sign is a conflict where the HEAD side
-   already contains the incoming feature's code. If found: `git cherry-pick --abort`, record as
+   already contains the incoming feature's code. If found: drop the side branch, record as
    `already-applied` (note the existing SHA/PR), and continue to the next commit. Do
    this check *before* reading any large conflicted file.
 
@@ -236,15 +227,16 @@ If none, treat as a hard failure: stop the skill with the error output.
    named (it may be a rename you misread), this isn't check 3: carry on to the next paragraph.
 
    Then act without asking. Never force the commit in.
-   - **It's in this run's candidates** -- cherry-pick it first (and anything it needs, oldest
-     first), then retry this commit.
-   - **It's waiting on CI** (in `pending_ci`) -- `git cherry-pick --abort`, record `waiting`; a
+   - **It's in this run's candidates** -- drop the side branch, pick it first (and anything it
+     needs, oldest first), then retry this commit.
+   - **It's waiting on CI** (in `pending_ci`) -- drop the side branch, record `waiting`; a
      later run picks it up.
    - **Otherwise** (no milestone, excludes the target, declined, held or itself blocked) --
-     `git cherry-pick --abort`, then "Mark blocked".
+     drop the side branch, then "Mark blocked".
 
-**Any other conflict is never put to the user.** If only lockfiles (`*.lockfile`) conflict,
-resolve them as below and continue. Otherwise `git cherry-pick --abort` and follow "Escalation".
+**Any other conflict is never put to the user**: stay on the side branch and follow "Resolve on
+a side branch" then "Classify" (under "Escalation"). Only Classify decides what reaches
+`<target>`.
 
 **Lockfile conflicts** are never resolved by merging their markers, only by regeneration, after
 any other conflicts are resolved:
@@ -298,12 +290,16 @@ nothing in D4 surfaces this -- only actually compiling does. This is most likely
 with real architectural/dependency differences (e.g. `main` -> `branch_9x`), less likely between
 adjacent, closely-tracked branches.
 
-On failure: trace which cherry-picked commit introduced the problematic file (same technique as
-Phase A below), fix it, then immediately squash the fix into that commit via `--fixup` +
-autosquash (same commands as Phase A) -- don't defer the fix to the end of the loop. Re-run the
-compile check to confirm the fix before continuing to the next commit. Fixing immediately, one
-commit at a time, keeps the trace step unambiguous (the fixup target is always "the commit just
-applied," never a guess across a growing pile of changes).
+On failure in the commit just picked:
+
+```bash
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/backport/scripts/pick.py reopen <target>
+```
+
+This moves it, uncommitted, to a side branch. Fix it there and follow "Resolve on a side branch"
+and "Classify"; commit with `git commit -F <message_file>` after adding what you changed and why.
+A commit that already went through Classify is reopened the same way. If the failure is in an
+earlier commit, report it and stop.
 
 ### D4b. Precommit validation (always, after all commits applied)
 
@@ -584,12 +580,8 @@ The first commit is the original cherry-pick, so its message keeps the `-x` trai
 ### Resolve on a side branch
 
 `<branch>` is `backport/<target>/<origin-PR#>-<sha, 12 chars>` (`local-<sha>` if there is no PR).
-Branch from the local target, so earlier commits of this batch are present:
-
-```bash
-git switch -c <branch> <target>
-git cherry-pick -x <sha>
-```
+`pick.py` has already created it from the local target and left the conflict in the tree (for an
+approved or commented fork PR, see those sections).
 
 Make a **best-effort resolution** of every conflict:
 - Read each unmerged file and resolve by understanding the intent of both sides.
@@ -599,11 +591,14 @@ Make a **best-effort resolution** of every conflict:
   change, adapt the change to the target's structure.
 - Handle lockfiles as above.
 
-Then `git add -u` and `GIT_EDITOR=: git cherry-pick --continue`. If a resolution isn't credible,
-leave that file's conflict markers in and commit them. Run
-`./gradlew --console=plain compileTestJava` and note the result. If the content changed in
-substance, amend this new commit to add what differs and why, plus a
-`Generated-by: Claude Code` trailer.
+Then, **before committing**, `git add -u`, run `./gradlew --console=plain compileTestJava` and fix
+what it finds (porting a test included), so the pick ends up as one complete commit. If a
+resolution isn't credible, leave that file's conflict markers in.
+
+Commit with `GIT_EDITOR=: git cherry-pick --continue`. If the content changed in substance,
+instead write the message to a file (the original's, its `(cherry picked from commit <sha>)`
+line, what differs and why, a `Generated-by: Claude Code` trailer) and `git commit -F <file>`.
+Don't use `--amend`; commit guards reject it.
 
 ### Classify
 
