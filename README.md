@@ -56,11 +56,12 @@ any key in your own `~/.claude/solr-backport-config.json` (don't edit the shippe
 - `browser_command` — opens the JIRA URLs appended to it. Defaults to the platform opener
   (`open` / `xdg-open`).
 
-## Backport escalation (optional)
+## Backport escalation
 
-Set `escalation_remote` in `~/.claude/solr-backport-config.json` to the git remote of your fork,
+`backport` requires this setup. Set `escalation_remote` in `~/.claude/solr-backport-config.json` to the git remote of your fork,
 and create the labels `bp:needs-input`, `bp:approved`, `bp:declined` and `bp:merged` there.
-Hard merge conflicts then become PRs on your fork for the original committer instead of questions
+Setting it also lets the skill move a milestone and comment on an `apache/solr` PR when a
+prerequisite isn't going to the target. Hard merge conflicts become PRs on your fork for the original committer instead of questions
 to you. See `docs/backport-automation.md`.
 
 ## Backport state file

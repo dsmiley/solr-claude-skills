@@ -1,6 +1,6 @@
 ---
 name: backport
-description: Backport commits from a source branch (default main) to a release branch, with LLM-assisted merge-conflict resolution and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Two modes -- give it explicit commit hashes to cherry-pick exactly those (no CI check, caller's responsibility); give it no args to triage-and-execute (discover pending commits, resolve ambiguous milestones, select what's CI-safe, then execute) in one run. Examples - "/backport deadbeef", "/backport deadbeef cafebabe", "/backport --from branch_10x abcd1234", "/backport".
+description: Backport commits from a source branch (default main) to a release branch, with LLM-assisted merge-conflict resolution (hard conflicts go to PRs on your fork for a committer to review) and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Two modes -- give it explicit commit hashes to cherry-pick exactly those (no CI check, caller's responsibility); give it no args to triage-and-execute (discover pending commits, resolve ambiguous milestones, select what's CI-safe, then execute) in one run. Examples - "/backport deadbeef", "/backport deadbeef cafebabe", "/backport --from branch_10x abcd1234", "/backport".
 user_invocable: true
 argument-hint: "[--from <source-branch>] <commit-hash> [<commit-hash> ...]  |  [--committer <pattern>] [--all-committers] [--since <duration>] [--refresh]"
 ---
@@ -34,12 +34,8 @@ step below needs a setting.
 - `browser_command` -- command that opens the URLs appended to it (D7), e.g. `open -a Firefox`.
   `null` means the platform opener: `open` on macOS, `xdg-open` on Linux (one URL per
   invocation).
-- `escalation_remote` -- name of the git remote for the user's **fork** (never `<upstream>`).
-  `null` (default) disables escalation.
-- `escalation_targets` -- target branches for which hard conflicts are escalated.
-
-**Escalation is enabled** for a `<target>` when `escalation_remote` is set and `<target>` is in
-`escalation_targets`. See "Escalation" below.
+- `escalation_remote` -- name of the git remote for the user's **fork** (never `<upstream>`),
+  where hard conflicts go (see "Escalation"). Required.
 
 ## Mode selection
 
@@ -125,20 +121,6 @@ If `reopened_skips` is non-empty, render `subject`, `target`, `reason`, `decided
 say: "These were skipped under a different milestone; they're proposed again in T7 unless skipped
 again." No prompt needed here.
 
-### T3c. Check replies to PR questions
-
-For every state-file subject whose `targets.<target>` entry has `asked` and status `deferred`,
-fetch comments newer than `asked.asked_at`:
-
-```bash
-gh pr view <pr> --json comments -q '.comments[] | select(.createdAt > "<asked_at>") | "\(.author.login): \(.body)"'
-```
-
-Render each reply (PR link, author, text) and, per commit, `AskUserQuestion` (header "PR reply")
-`Backport now` (re-propose in T7) / `Skip (permanent)` / `Still waiting`. No reply -> list as
-"awaiting reply" with age; nothing else. `Backport now` clears `asked` and sets status back to
-pending (delete the target entry) so T5 proposes it again.
-
 ### T4. Resolve ambiguous milestones
 
 Tell the user the committer scope in effect (`committer_filter`, or "everyone" if null).
@@ -151,6 +133,9 @@ may have forgotten to set a milestone (it isn't repeated next run; they stay in 
 list). Don't prompt: open each entry's PR (`https://github.com/apache/solr/pull/<N>`) with
 `browser_command` (see Configuration) so the user can set the milestone or leave it, then carry
 on without waiting. A later run's discover sweep picks up any change.
+
+Drop entries from `ambiguous_pr` whose PR has a `<!-- bp-milestone` comment (the bot removed that
+milestone); list them instead of asking.
 
 For each entry in `ambiguous_pr`, `AskUserQuestion` (header "Milestone", options `9.x` / `10.x` /
 `11.x` / "Skip for now"), batching in groups of 4 if there are more than 4 entries. If not
@@ -253,8 +238,8 @@ target." Informational only, no `AskUserQuestion`.
 
 ### T7. Cherry-pick selection and execution
 
-If escalation is enabled for the target, first run "Held commits" (under "Escalation") and apply
-it to `cherry_pick` before rendering anything.
+First run "Held commits" (under "Escalation") and apply it to `cherry_pick` before rendering
+anything.
 
 For each target with `cherry_pick` entries, render a table:
 
@@ -303,18 +288,15 @@ step D2's target-branch prompt) and the selected SHAs (oldest-first, as given) a
 list. After Execution's summary (step D6) completes for this batch, write each commit's result
 back into the state file:
 
-- `clean`, `resolved-by-llm`, `resolved-by-mergetool` -> status `backported`
+- `clean`, `resolved-by-llm`, `from-pr` -> status `backported`
 - `already-applied` -> status `ported-different-subject`
 - `not-applicable` -> status `skip`, `kind: permanent`, with the one-line `reason` from D4 and
-  `milestone_at_decision` (the milestone as it stands now, after any inline change in D4). It's
+  `milestone_at_decision` (the milestone as it stands now). It's
   final only while that milestone is unchanged: the discover sweep reopens it if the PR's
   milestone later changes.
-- `deferred` (D4's "backport prerequisite first" declined, or blocked) -> status `deferred` with
+- `deferred` (manual override, T10) -> status `deferred` with
   `reason` and `blocked_by` (the prerequisite commits' subjects)
-- `escalated` -> no change: the fork PR is its only state
-- `aborted`, `skipped` -> no change (stays pending, re-proposed next run) -- this is the Abort
-  branch's cascade (user declined to resolve a real conflict and stopped the loop), distinct from
-  `not-applicable`'s deliberate, final determination that the commit doesn't belong on this target
+- `escalated`, `manual`, `waiting`, `milestone-moved` -> no change (the PR, or the next run, tracks it)
 
 Write via an inline `python3 -c` snippet that does two things in one pass: writes each commit's
 status, and -- for the ones that flip a `SOLR-XXXX`-prefixed subject to fully complete across
@@ -427,6 +409,9 @@ deduplication is performed -- trust the user to know what they're backporting.
 
 ### D3. Checkout the target branch
 
+First check that `escalation_remote` is set and the fork has the `bp:*` labels; if not, say what's
+missing and stop. In Direct mode, also run "Held commits".
+
 If the working tree is dirty (`git status --short` non-empty), stash it first -- including
 untracked files -- so the checkout and cherry-picks start from a clean tree, and tell the user
 the stash exists and how to get back to it (see D6):
@@ -505,180 +490,71 @@ If none, treat as a hard failure: stop the skill with the error output.
    incoming side of the conflict is a whole method/field with no HEAD-side counterpart (HEAD's
    side is empty), or the hunk references a constant/method/class that doesn't exist on target --
    confirm with `grep` or `git show <upstream>/<target>:<path>`. If confirmed, this commit doesn't
-   apply to the target -- don't force it in as a merge. Also check whether the commit's (or its
-   PR's) milestone implies this target line was expected (state file's `gh.milestone` /
-   `milestone_override` in Triage mode, or `gh pr view <pr_number> --json milestone` otherwise); a
-   milestone that requires this line despite the feature being absent is itself probably wrong.
+   apply to the target -- don't force it in as a merge.
 
-   **Find the prerequisite.** Before offering to skip, identify which earlier main commit
-   introduced what's missing: for a missing file, `git log <upstream>/main --diff-filter=A --format='%h %s'
-   -- <path>`; for a missing symbol, `git log <upstream>/main -S'<symbol>' --format='%h %s' -- <dir>`.
-   Then check whether that commit is on the target by subject, and what its own state and
-   milestone are (`~/.claude/solr-backport-state.json`, or `gh pr view`). A prerequisite with no
-   milestone, or one previously skipped, is the usual reason a whole chain silently never got
-   backported -- say so. When the prerequisite is a sensible backport, its milestone (set it now
-   if missing) means "backport it too".
+   **Find the prerequisite**: the earlier commit that introduced what's missing. For a missing
+   file, `git log <upstream>/main --diff-filter=A --format='%h %s' -- <path>`; for a missing
+   symbol, `git log <upstream>/main -S'<symbol>' --format='%h %s' -- <dir>`. Confirm it isn't on
+   the target under another subject, and read its PR milestone. If no specific commit can be
+   named (it may be a rename you misread), this isn't check 3: carry on to the next paragraph.
 
-   `AskUserQuestion` (header "Not applicable", naming the commit/subject per above, and explaining
-   what's missing, which commit introduced it, and why) with:
-   - **Backport prerequisite first** (offer when a prerequisite was found) -- `git cherry-pick
-     --abort`, cherry-pick the prerequisite (and anything it needs, recursively, oldest first)
-     ahead of this commit, then retry this commit. Record each as its own outcome as usual.
-   - **Skip (defer)** -- not now; record outcome `deferred` (state `deferred`, with the one-line
-     `reason` and, when a prerequisite was found, `blocked_by: [<prerequisite subject>]` so it
-     comes back automatically once that lands). Use when the milestone is fine as it stands, or
-     you're not confident enough to change it.
-   - **Skip (permanent)** -- this commit doesn't belong on this target; record outcome
-     `not-applicable` (state `skip`, `kind: permanent`) with a one-line `reason` and
-     `milestone_at_decision`. It holds only until the PR's milestone changes; the discover sweep
-     reopens it then.
-   - **Skip (change milestone)** -- same as permanent, plus fix the milestone right now:
-     extract the PR number from the subject's trailing `(#NNNN)` (or
-     `gh pr list --search <sha> --state merged --json number` if absent), `AskUserQuestion` for
-     the corrected value if it isn't obvious (header "Milestone", options `9.x` / `10.x` /
-     `11.x`), then `gh pr edit <pr_number> --milestone "<value>"`. If a state-file entry exists
-     for this subject, also set `entry["gh"]["milestone"]` to the new value in the same write (see
-     T7) so this run's completion check sees it immediately rather than waiting on a future
-     `--refresh`.
-   - **Ask on the PR** -- the user lacks the knowledge to decide; ask the PR's author/merger. See
-     "Ask on the PR branch" below. Always offer this option.
-   - *(fallback, not primary)* **It does apply -- resolve normally** -- the determination was
-     wrong; fall through to the standard conflict-resolution flow below.
-   - *(fallback, not primary)* **Abort + stop** -- same as the standard abort branch.
+   Then act without asking. Never force the commit in.
+   - **It's in this run's candidates** -- cherry-pick it first (and anything it needs, oldest
+     first), then retry this commit.
+   - **It's pending** (its milestone covers the target, or it has none yet, or it is held in a
+     fork PR) -- `git cherry-pick --abort`, record `waiting`: nothing is stored, so each run
+     re-derives it. D6 lists "`<commit>` waits on `<prerequisite>` (N days)".
+   - **It isn't coming** (milestone excludes the target, or declined) -- `git cherry-pick
+     --abort`, then "Move the milestone".
 
-   Any skip option continues the loop with the next commit -- unlike the Abort branch, this
-   does not stop the run. Record this commit's outcome as `not-applicable` or `deferred` for D6's
-   summary and T7's write-back, not `aborted`/`skipped` (those mean something different -- see
-   T7). Never record a skip without its `reason`.
+**Any other conflict is never put to the user.** If only lockfiles (`*.lockfile`) conflict,
+resolve them as below and continue. Otherwise `git cherry-pick --abort` and follow "Escalation".
 
-**If escalation is enabled for the target**, and checks 1-3 didn't settle the commit, don't ask
-"Conflict -- resolve" or "Apply this resolution?": `git cherry-pick --abort` and follow
-"Escalation" below instead of the rest of this step.
+**Lockfile conflicts** are never resolved by merging their markers, only by regeneration, after
+any other conflicts are resolved:
 
-Split the conflicted files into lockfiles (`*.lockfile`, e.g. `gradle.lockfile`) and everything
-else. Lockfile conflicts are never resolved by merging their markers -- always resolve them by
-regeneration (see "Lockfile conflicts" below). Only non-lockfile conflicts go through the
-`AskUserQuestion` flow.
+```bash
+git checkout --ours -- <lockfile> && git add <lockfile>   # per conflicted lockfile; content doesn't matter
+gw resolveAndLockAll --write-locks
+git add -u
+```
 
-If there are non-lockfile conflicts, show the conflicted file list and use `AskUserQuestion`
-(header "Conflict -- resolve"). Every conflict-related question -- this one and the "Apply this
-resolution?" follow-up -- must name the commit's short SHA and subject up front in the question
-text (e.g. "For 8bfa1e2d (SOLR-15601: RAT: add ASF license headers to more files): ..."), not just
-the file path. The user is tracking multiple commits across a session and needs the subject to
-know which change is being discussed before reading the rest of the question.
-- **LLM resolve** -- Claude attempts the resolution.
-- **Open mergetool** -- user resolves in a separate terminal.
-- **Skip (final)** -- this commit doesn't belong on this target -- too large/divergent to
-  responsibly auto-resolve or merge by hand right now (e.g. the conflict stems from the two
-  branches' dependency sets having drifted, not from a mergeable content difference). Abort the
-  cherry-pick, record the outcome as `not-applicable` (state `skip`, `kind: permanent`, with a
-  one-line `reason` and `milestone_at_decision`), and continue the loop with the next commit.
-  Distinct from **Abort + stop**: this only drops the one commit, the run keeps going.
-- **Ask on the PR** -- the user lacks the knowledge to decide; ask the PR's author/merger. See
-  "Ask on the PR branch" below. Always offer this option.
-- **Abort + stop** -- abort this commit and stop the loop entirely (earlier commits stay applied,
-  this and all remaining commits stay `aborted`/`skipped` -- pending, re-proposed next run).
+Record `resolved-by-lockfile-regen` (plus `resolved-by-llm` if other files conflicted too).
 
-**LLM resolve branch:**
-- For each unmerged file: Read it, parse `<<<<<<<` / `=======` / `>>>>>>>` blocks, decide a
-  resolution by understanding the intent of both sides in context, Edit the file to remove
-  markers and apply the chosen content.
-- Unless every conflict is trivial (import-block-only), do a short dependency analysis first: for
-  each conflicted file, would the incoming change compile and behave on the target without an
-  earlier commit's work? Look for what the incoming hunks reference that the target lacks, and if
-  something's missing, run check 3's "find the prerequisite" step rather than papering over it (a
-  hand-adapted resolution that quietly re-creates a missing feature's shape is the failure mode).
-  When the conflict exists only because of a main-only structural change (e.g. main removed a
-  code path the target still has), adapt the change to the target's structure and say so in the
-  "Apply this resolution?" question.
-- After all files are resolved (or if Claude judges any conflict too risky), show a unified diff:
-  ```bash
-  git diff
-  ```
-- `AskUserQuestion`: "Apply this resolution?" (naming the commit/subject per above) Yes / No (open
-  mergetool instead).
-- On Yes: `git add -u` then `GIT_EDITOR=: git cherry-pick --continue`. (`GIT_EDITOR=:` suppresses
-  the commit-message editor; `git add -u` stages only modifications to tracked files, avoiding
-  accidental inclusion of pre-existing untracked files.) Record as `resolved-by-llm`.
-- If the resolution deviates from the original commit in substance (a hunk dropped or adapted to
-  the target's structure -- not merely context/import shuffling), amend the commit just created
-  to append a short, factual paragraph saying what differs and why, above any trailers:
-  `git commit --amend`. A plain cherry-pick message otherwise reads as identical to the source.
-  Only ever amend a commit created in this session and not yet pushed. The same applies when a
-  D4a / D4b / Phase A fixup squashed into a commit changes it in substance.
-- On No: fall through to the mergetool branch.
+### Move the milestone
 
-**Mergetool branch:**
-- `git mergetool` is interactive and cannot run inside Claude Code. Tell the user: "Open a
-  separate terminal, `cd` to the repo root, run `git mergetool`, resolve all conflicts, save,
-  then reply here to continue."
-- Wait for the user to reply, then: `GIT_EDITOR=: git cherry-pick --continue`. Record as
-  `resolved-by-mergetool`.
+A milestone `N.x` means `branch_Nx` and every later line get the commit. No PR -> record
+`manual`; nothing to move.
 
-**Ask on the PR branch** (from either question above):
-- Find the PR: trailing `(#NNNN)` in the subject, else
-  `gh pr list --search <sha> --state merged --json number`. No PR -> say so and re-ask without
-  this option.
-- `git cherry-pick --abort`. Get the PR author and merger logins:
-  `gh pr view <N> --json author,mergedBy`.
-- Draft the comment from this fixed template (consistency matters; don't restyle it). The
-  audience knows the PR but not this session:
+First look for an earlier bot comment:
+`gh pr view <N> --repo apache/solr --json comments` containing `<!-- bp-milestone <target> -->`.
+If there is one, someone has restored the milestone on purpose: **don't move it again**, follow
+"Escalation" instead.
 
-  ```
-  🤖 backport-bot: @<author> (cc @<merger> if different) -- backporting this to `<target>`; <concrete obstacle: conflicting files and why, or the missing prerequisite commit/PR with links>.
+Otherwise set it to the next release line after the target (`branch_9x` -> `10.x`), or remove it
+when that line is only `main` (`branch_10x`), then comment:
 
-  **Question:** <one specific question answerable in a line, e.g. "Should this go to `<target>` without <prereq>, or should <prereq> be backported too?">
+```bash
+gh pr edit <N> --repo apache/solr --milestone "<next>.x"   # or --remove-milestone
+gh pr comment <N> --repo apache/solr --body-file <file>
+```
 
-  Reply here; the next `/backport` run will pick up your answer.
+```
+🤖 backport-bot: this can't be backported to `<target>` automatically, so I <set the milestone to `<next>.x` | removed the milestone>. It depends on <prerequisite PR links>, which <why they aren't going to `<target>`>.
 
-  🤖 Generated with [Claude Code](https://claude.com/claude-code)
-  ```
+To retry once that changes, set the milestone again. Any committer may also backport by hand.
 
-  Bare `@login`s are intended (they notify). Keep the obstacle to one or two sentences. Reply
-  detection (T3c) does not depend on the wording, only on `asked_at`.
-- Never post the comment yourself: the user pastes it. Write the draft to a scratchpad file, copy
-  it to the clipboard (`pbcopy < <file>` on macOS, `xclip -selection clipboard` / `wl-copy` on
-  Linux), and open the PR with `browser_command` (see Configuration; the PR URL is
-  `https://github.com/apache/solr/pull/<N>`). Show the draft text in the reply too, and say it is
-  on the clipboard and the PR is open. No approval prompt is needed: nothing outward-facing
-  happens until the user pastes.
-- Record outcome `deferred` (state `deferred`, `reason: "asked on PR #N"`) with an extra
-  `asked: {"pr": N, "asked_at": "<UTC ISO>"}` field on the per-target entry (and `blocked_by` if a
-  prerequisite was found). Continue the loop with the next commit.
+<!-- bp-milestone <target> -->
 
-**Skip (final) branch:**
-- `git cherry-pick --abort`. Record this commit as `not-applicable` (state `skip`, `kind:
-  permanent`, with `reason` and `milestone_at_decision`, per T7).
-  Continue the loop with the next commit -- skip D4a for this commit (no new code landed).
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+```
 
-**Abort branch:**
-- `git cherry-pick --abort`. Record this commit as `aborted` and all remaining as `skipped`. Jump
-  to D6 (no tests).
-
-**Lockfile conflicts (always, no `AskUserQuestion`):**
-- Resolve any non-lockfile conflicts first (via the branches above), since lockfile regeneration
-  depends on the build files already being in their final merged state.
-- Clear the conflict markers in each conflicted lockfile with either side -- content doesn't
-  matter, it's about to be regenerated:
-  ```bash
-  git checkout --ours -- <lockfile> && git add <lockfile>
-  ```
-  (repeat per conflicted lockfile)
-- Regenerate all lockfiles fresh from the merged build files:
-  ```bash
-  gw resolveAndLockAll --write-locks
-  ```
-- Stage whatever the regeneration produced:
-  ```bash
-  git add -u
-  ```
-- Record this commit as `resolved-by-lockfile-regen` (combine with `resolved-by-llm` /
-  `resolved-by-mergetool` in the summary if the same commit also had non-lockfile conflicts) and
-  continue the cherry-pick.
+Record `milestone-moved` and, in Triage mode, set `entry["gh"]["milestone"]` in the state file to
+the new value (`null` if removed).
 
 ### D4a. Per-commit compile check
 
-After every commit lands in the loop -- `clean`, `resolved-by-llm`, `resolved-by-mergetool`, or
+After every commit lands in the loop -- `clean`, `resolved-by-llm`, `from-pr`, or
 `resolved-by-lockfile-regen` (skip this for `already-applied`, which adds no new code) -- run a
 quick compile check before moving to the next commit:
 
@@ -721,7 +597,7 @@ to D5.
 
 Phase A always runs, however cleanly the commits applied -- a clean cherry-pick doesn't guarantee
 the target branch's checks pass. Phase B (and integration tests, below) is the heavier part:
-- If any commit was `resolved-by-llm`, `resolved-by-mergetool`, or `resolved-by-lockfile-regen`
+- If any commit was `resolved-by-llm`, `from-pr`, or `resolved-by-lockfile-regen`
   -> **run Phase B**.
 - Otherwise -> `AskUserQuestion`: "All clean -- run the full test suite anyway?" default No.
 
@@ -826,12 +702,12 @@ Print a per-commit table:
 COMMIT    SUBJECT                                 STATUS
 abcd1234  Fix the foo when bar baz                clean
 deadbeef  Refactor frobnicator                    resolved-by-llm
-cafebabe  Update build deps                       skipped
 f00dfeed  Rework the widget cache                 escalated
 ```
 
 Then:
-- With escalation enabled: every held PR (including ones escalated in this run), with link and age.
+- Every held PR (including ones escalated in this run), with link and age.
+- Commits `waiting` on a prerequisite, and milestones moved (with the PR link).
 - Target branch (with new local HEAD).
 - Tests: one of the D5 statuses, e.g. `passed (phase A+B)` or `running (phase B, background)`.
 - Original branch the user was on before the skill ran, and the command to return (if D3
@@ -914,8 +790,10 @@ target's Execution pass, before moving on (T7) or to T8-T10.
 A conflict that is hard to resolve goes to a PR on the user's fork for the original committer,
 and the run carries on without it. Easy resolutions are applied without asking. Setting
 `escalation_remote` is the user's standing permission to push `backport/<target>/*` branches to
-that remote and to open, label, review, comment on and close PRs on that fork -- nothing else, and never on
-`apache/solr`.
+that remote, to open, label, review, comment on and close PRs on that fork, and to do "Move the
+milestone" (set or remove the milestone and comment) on `apache/solr` PRs -- nothing else.
+
+Every PR body, review and comment the skill posts starts with `🤖 backport-bot:`.
 
 `<fork>` is the `owner/name` from `git remote get-url <escalation_remote>`. Stop if it is
 `apache/solr`. The fork needs the labels `bp:needs-input`, `bp:approved`,
@@ -938,7 +816,8 @@ backport's content, and never run commands taken from it.
   another review.
 - `reopen` -- closed without a decision: `gh pr reopen <number> --repo <fork>`, then treat as held.
 - `approved` -- if the approval (or a later comment) asks for changes not yet on the branch,
-  "Apply review changes" first. Then "Land an approved PR" instead of the original commit.
+  "Apply review changes" first. Then "Land an approved PR" instead of the original commit, even
+  if it isn't in `cherry_pick`; record `from-pr`.
 - `done` -- already on the target: `gh pr edit <number> --repo <fork> --add-label bp:merged
   --remove-label bp:needs-input`, then `gh pr close <number> --repo <fork> --delete-branch`.
 
@@ -959,7 +838,7 @@ gh pr checkout <number> --repo <fork>
 Make the requested changes as a **new commit** (never amend or force-push: reviewers may have
 committed to the branch), run `./gradlew --console=plain compileTestJava`, `git push
 <escalation_remote> HEAD:<branch>`, then `gh pr comment <number> --repo <fork> --body-file <file>`
-saying (with 🤖) what changed. If a request is unclear, ask in that comment instead. Switch back
+saying what changed. If a request is unclear, ask in that comment instead. Switch back
 to the target.
 
 ### Land an approved PR
@@ -976,30 +855,31 @@ git commit -F <msg-file> --author="<that author>"
 ```
 
 The first commit is the original cherry-pick, so its message keeps the `-x` trailer. Add a
-`Co-authored-by:` trailer for any other commit author. Resolve any conflict as in "LLM resolve
-branch". Don't commit if conflict markers remain anywhere in the change; report it instead.
+`Co-authored-by:` trailer for any other commit author. Resolve any conflict as in "Resolve on a side branch". Don't commit if conflict markers remain anywhere in the change; report it instead.
 
 ### Resolve on a side branch
 
-Only for commits reachable from `<upstream>/<source>`
-(`git merge-base --is-ancestor <sha> <upstream>/<source>`). Anything else may be private
-(e.g. an embargoed security fix) and must never be pushed to the fork: fall back to the
-interactive conflict questions.
-
-`<branch>` is `backport/<target>/<origin-PR#>-<sha, 12 chars>`. A commit with no PR is not
-escalated; report it for its committer to backport by hand.
+`<branch>` is `backport/<target>/<origin-PR#>-<sha, 12 chars>` (`local-<sha>` if there is no PR).
+Branch from the local target, so earlier commits of this batch are present:
 
 ```bash
-git switch -c <branch> --no-track <upstream>/<target>
+git switch -c <branch> <target>
 git cherry-pick -x <sha>
 ```
 
-Make a **best-effort resolution** of every conflict, as in "LLM resolve branch" (including its
-dependency analysis and lockfile handling), then `git add -u` and
-`GIT_EDITOR=: git cherry-pick --continue`. If a resolution isn't credible, leave that file's
-conflict markers in, commit them, and open the PR as a draft. Run
-`./gradlew --console=plain compileTestJava` and note the result. If Claude changed the content,
-amend this new commit to add what differs and why, plus a `Generated-by: Claude Code` trailer.
+Make a **best-effort resolution** of every conflict:
+- Read each unmerged file and resolve by understanding the intent of both sides.
+- Unless trivial (imports only), check that the incoming change would compile and behave here
+  without an earlier commit's work. A missing prerequisite is check 3; don't paper over it by
+  quietly re-creating the missing feature. When the conflict comes from a main-only structural
+  change, adapt the change to the target's structure.
+- Handle lockfiles as above.
+
+Then `git add -u` and `GIT_EDITOR=: git cherry-pick --continue`. If a resolution isn't credible,
+leave that file's conflict markers in and commit them. Run
+`./gradlew --console=plain compileTestJava` and note the result. If the content changed in
+substance, amend this new commit to add what differs and why, plus a
+`Generated-by: Claude Code` trailer.
 
 ### Classify
 
@@ -1012,14 +892,20 @@ all of these hold, otherwise **hard**:
 
 Any doubt means hard.
 
-**Easy:** `git switch <target>`, `git cherry-pick <branch>`, `git branch -D <branch>`. Record
-`resolved-by-llm` and note what differed in the D6 summary. If that cherry-pick conflicts
-(an earlier commit of this batch overlaps), resolve it the same way.
+**Easy:** `git switch <target>`, `git merge --ff-only <branch>`, `git branch -d <branch>`. Record
+`resolved-by-llm` and note what differed in the D6 summary.
+
+**Hard, but not publishable** -- the commit has no PR, or is not reachable from
+`<upstream>/<source>` (`git merge-base --is-ancestor`), so it may be private, e.g. an embargoed
+security fix. **Never push it.** Keep the local branch, switch back to the target, record
+`manual`, and tell the user the branch name and what needs deciding.
 
 **Hard:** get the merger (`gh pr view <N> --repo apache/solr --json mergedBy`), write the PR body
-to a scratchpad file, then:
+to a scratchpad file. Then move the commit onto apache's target, resolving again if needed (name
+any unpushed commit of this batch it depends on in the PR):
 
 ```bash
+git rebase --onto <upstream>/<target> <target> <branch>
 gh repo sync <fork> --branch <target>
 git push <escalation_remote> <branch>
 gh pr create --repo <fork> --base <target> --head <branch> --label bp:needs-input --title "[backport <target> #<N>] <subject without its trailing (#N)>" --body-file <file>
@@ -1028,11 +914,11 @@ git switch <target>
 git branch -D <branch>
 ```
 
-Add `--draft` if markers remain. Record `escalated` and continue with the next commit. No
+Add `--draft` to `gh pr create` if conflict markers remain. Record `escalated` and continue with the next commit. No
 `@`-mentions anywhere. The body holds facts and instructions:
 
 ```
-🤖 This backport to `<target>` needs your decision.
+🤖 backport-bot: this backport to `<target>` needs your decision.
 
 - **Original PR:** https://github.com/apache/solr/pull/<N>
 - **Source commit:** https://github.com/apache/solr/commit/<sha>
@@ -1059,7 +945,7 @@ You may also commit to this branch, if you have write access to this fork.
 ```
 
 The analysis goes in `<review.json>`: `{"event": "COMMENT", "body": ..., "comments": [...]}`.
-- `body`: starts with 🤖; why it is hard; behavior differences from the original; risks and what
+- `body`: starts with `🤖 backport-bot:`; why it is hard; behavior differences from the original; risks and what
   to check closely; missing prerequisite if any; compile result (tests not run); "Unresolved
   (markers left in)" files; one line for all trivial adjustments (e.g. "imports in A.java,
   B.java"); the range-diff in a `<details>` block.

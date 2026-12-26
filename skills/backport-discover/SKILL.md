@@ -194,7 +194,7 @@ DATE        AUTHOR          SUBJECT
 2026-07-01  dsmiley         SOLR-18267: Add flat vector index with no HNSW
 ```
 
-If the backport skill's configuration enables escalation for the target, run `held_prs.py` as
+If the backport skill's `escalation_remote` is configured, run `held_prs.py` as
 described under "Held commits" in that skill, but report only (no PR changes): list every held PR,
 with link and age, including ones whose commit is older than `--since`.
 

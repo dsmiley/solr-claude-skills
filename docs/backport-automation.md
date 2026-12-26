@@ -39,7 +39,7 @@ Secrets in the bot repo: Anthropic API key, and a PAT scoped to the fork (conten
 
 ### Branch pairs
 
-Nothing is hard-coded to `main` or `branch_10x`. A pair is `(source, target)` and comes from config (a list of pairs, each with its own lookback window, nudge ages and optional allowlist). Every branch name, label lookup, batch PR, sync step and push command is parameterized by the pair, and runs for different pairs are independent. Labels are shared; the target is identified from the branch name (`backport/<target>/...`). The first deployment is run by one committer, locally, and configures the single pair `main` to `branch_10x`; `branch_9x` stays on the existing skill until the pipeline is proven.
+Nothing is hard-coded to `main` or `branch_10x`. A pair is `(source, target)` and comes from config (a list of pairs, each with its own lookback window, nudge ages and optional allowlist). Every branch name, label lookup, batch PR, sync step and push command is parameterized by the pair, and runs for different pairs are independent. Labels are shared; the target is identified from the branch name (`backport/<target>/...`). The first deployment is run by one committer, locally, and configures the single pair `main` to `branch_10x`; The skill's exception PRs apply to every target.
 
 ### Project ownership and multiple operators
 
@@ -105,6 +105,10 @@ For each candidate:
 1. Cherry-pick with `-x` onto a bot branch off fork `branch_10x`.
 2. **Clean:** go to testing (section 7).
 3. **Conflicts:** the LLM resolves them, then the pipeline classifies the result.
+
+### Missing prerequisite
+
+No fork PR: there would be nothing to show. If the prerequisite is pending backport (milestone covers the target or is unset, or it is held), the commit waits and is listed, with no stored state. If it isn't coming, the bot sets the PR milestone to the next release line (removing it when that is only `main`) and comments `🤖 backport-bot:` naming the blockers. If someone restores the milestone, the bot does not move it again; it opens an exception PR instead.
 
 ### Easy vs hard
 
@@ -241,7 +245,7 @@ The existing backport skill prompts have worked well and are reused as-is. The p
 
 ## 11. Rollout
 
-Milestones are incremental. Each is useful on its own and moves one more piece off the pusher's machine. All start with `main` to `branch_10x` only; `branch_9x` stays on the existing skill. Escalation PRs initially carry labels only and do not `@`-mention anyone (section 10). The pusher still pushes to apache.
+Milestones are incremental. Each is useful on its own and moves one more piece off the pusher's machine. Milestone 1 applies to every target; the rest start with `main` to `branch_10x`. Escalation PRs initially carry labels only and do not `@`-mention anyone (section 10). The pusher still pushes to apache.
 
 | Milestone | Scope | Done when |
 |---|---|---|
