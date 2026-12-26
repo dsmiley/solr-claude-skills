@@ -321,9 +321,9 @@ to D5.
 
 Phase A always runs, however cleanly the commits applied -- a clean cherry-pick doesn't guarantee
 the target branch's checks pass. Phase B (and integration tests, below) is the heavier part:
-- If any commit was `resolved-by-llm`, `from-pr`, or `resolved-by-lockfile-regen`
-  -> **run Phase B**.
-- Otherwise -> `AskUserQuestion`: "All clean -- run the full test suite anyway?" default No.
+**Never start Phase B without asking**, however `test_all_command` is configured:
+`AskUserQuestion` "Run the full test suite?", naming the command. Recommend yes if any commit was
+`resolved-by-llm`, `from-pr`, or `resolved-by-lockfile-regen`, otherwise no.
 
 **Phase A -- local compile + lint (always local):**
 ```bash
@@ -380,11 +380,10 @@ to find out about the others. A user-supplied command should keep it.
   or alias the Bash tool doesn't see (`command -v <word>` fails), run it through the user's
   interactive shell, e.g. `zsh -ic '<command>'`. If it isn't found there either, say so and treat
   it as not overridden.
-- **Not overridden (local default)** -- a full local run takes a long time and ties up the
-  machine, so `AskUserQuestion` first: "Run the full test suite locally in the background?"
-  Options: `Run locally in background` / `Skip tests`.
+- **Not overridden (local default)** -- say in the question that it takes a long time and ties up
+  the machine.
 
-Either way, start it as a background Bash task with output redirected to a scratchpad file, and
+On yes, start it as a background Bash task with output redirected to a scratchpad file, and
 carry on to D6 reporting tests as `running (phase B, background)`; when the task finishes, grep
 the output file and report the result (and do the failure triage below). Don't run other Gradle
 tasks in the same checkout while a local run is going.
