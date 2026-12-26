@@ -1,4 +1,6 @@
 {
   "test_all_command": "./gradlew --console=plain test --continue",
-  "browser_command": null
+  "browser_command": null,
+  "escalation_remote": null,
+  "escalation_targets": ["branch_10x"]
 }

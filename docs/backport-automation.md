@@ -13,7 +13,7 @@ Backport commits from `main` to a release branch (initially `branch_10x`) every 
 
 ### Non-goals
 
-- No extra PRs on `apache/solr`. All bot PRs and issues live in the fork (`dsmiley/solr`).
+- No extra PRs on `apache/solr`. All bot PRs live in the fork (`dsmiley/solr`).
 - No bot push to `apache/solr` (this would need an ASF INFRA conversation; see Phase 4).
 - No local-machine dependency. Everything runs in the cloud.
 
@@ -31,7 +31,7 @@ Backport commits from `main` to a release branch (initially `branch_10x`) every 
 | Component | Where | Role |
 |---|---|---|
 | Bot repo | `dsmiley/solr-backport-bot` (new) | Scheduled workflow + scripts + the skill. Scheduled workflows only run from a repo's default branch, and GitHub disables them after 60 days of inactivity, so keeping the driver out of the fork avoids divergent workflow files on the fork's default branch. |
-| Fork | `dsmiley/solr` | Holds `branch_10x` (synced from apache), bot branches, the daily batch PR, escalation PRs and issues, and labels. GitHub Actions enabled. |
+| Fork | `dsmiley/solr` | Holds `branch_10x` (synced from apache), bot branches, the daily batch PR, escalation PRs, and labels. GitHub Actions enabled. |
 | Upstream | `apache/solr` | Source of commits and the final push target. Read-only for the bot. |
 | LLM | Claude Code headless in the bot workflow | Conflict resolution and classification. Only invoked when a cherry-pick conflicts. |
 
@@ -60,20 +60,21 @@ The long-term aim is for the Apache project to own this, so any committer can ru
 
 - **Already backported:** `(cherry picked from commit <hash>)` trailer from `cherry-pick -x` on `apache/branch_10x`. Also `git cherry` patch-id equivalence. Subject match is a last resort and never silently marks a commit done: such matches are listed in the batch PR body for confirmation (known false positives; see skill audit notes). The pusher must keep the `-x` trailer.
 - **Pending set:** commits on the source branch not on the target, within the pair's lookback window (default 6 weeks), minus declined ones. Older commits are out of scope, so history never has to be cleared or backfilled. Age is measured as of the last successful run, so downtime never ages anything out, and commits whose PR milestone names the target never expire (see "No commit falls through the cracks").
-- **Should-backport signal:** PR milestone (commits with a PR), or the marker/issue rules in section 5.2 (commits without one).
+- **Should-backport signal:** PR milestone (commits with a PR), on the commit's PR. Commits without a PR are backported by hand (section 5.2).
 
-### Held state (on fork PRs/issues)
+### Held state (on fork PRs)
 
-Every escalated commit has a fork branch named `backport/<target>/<origin-PR#>-<short-hash>` (`nopr-<short-hash>` for commits without a PR) and one PR titled `[#<origin-PR#>] <original subject>` (or, for no-PR commits needing a decision only, one issue). The PR-number prefix sorts the list and cross-references the origin. Discovery looks the object up by the hash suffix and never creates a second one. A closed PR or issue counts as a decision only if it carries `bp:declined`, `bp:merged` or `bp:expired`; any other closed one is reopened with a comment, so a stray close can never act as a silent skip.
+Every escalated commit has a fork branch named `backport/<target>/<origin-PR#>-<short-hash>` and one PR titled `[#<origin-PR#>] <original subject>`. The PR-number prefix sorts the list and cross-references the origin. Discovery looks the object up by the hash suffix and never creates a second one. A closed PR counts as a decision only if it carries `bp:declined` or `bp:merged`; any other closed one is reopened with a comment, so a stray close can never act as a silent skip.
+
+**Branch cleanup.** The run deletes a bot branch once its PR is closed with `bp:merged` or `bp:declined`. The closed PR keeps the branch name, labels and commits, so discovery still finds it. A PR closed without either label keeps its branch so it can be reopened. If a declined commit is reopened by a milestone change, the branch is restored from `refs/pull/<N>/head`. Batch branches are deleted once their PR is merged or superseded.
 
 Labels:
 
 | Label | Meaning | Set by |
 |---|---|---|
 | `bp:needs-input` | Waiting for the original committer | bot |
-| `bp:approved` | Committer approved the resolution (or the backport decision, for issues) | committer action, validated by workflow |
+| `bp:approved` | Committer approved the resolution | committer action, validated by workflow |
 | `bp:declined` | Do not backport. Closed; excluded unless the PR milestone changes afterward (the milestone at decision time is recorded in `bp-meta`; a change reopens it, as the existing skill does) | committer action |
-| `bp:expired` | Left the lookback window without a decision; for no-PR commits with no marker (their fork issue is closed with it) | bot |
 | `bp:deferred` | Not yet; reappears after the date in the bot comment | committer action |
 | `bp:ready` | Approved and fork CI green; eligible for the batch | bot |
 | `bp:blocked-test` | A batch test failure implicated this commit | bot |
@@ -83,7 +84,7 @@ Each bot comment includes a machine-readable block: `<!-- bp-meta {"hash": "..."
 
 ### Authorization
 
-A `/approve`, `/decline`, `/defer <date>`, `/backport` or `/skip` command, or an approving review, counts only from the original merger (the origin PR's `mergedBy`; for no-PR commits, the committer login from `gh api commits/<hash>`), the pusher, or a login on an allowlist in the bot config. Anyone else's comment is ignored.
+Reviews are the primary signal and count from any Solr committer (the GitHub team `apache/solr-committers`), latest decision winning: Approve means backport (applying any comments first), Comment means make changes and ask again, Request changes means do not backport. A `bp:approved` or `bp:declined` label overrides them, which is how the pusher decides on PRs they authored, since GitHub does not allow approving one's own PR. Reviewers with write access to the fork may also commit to the branch.
 
 ## 5. Decision flow per pending commit
 
@@ -95,12 +96,7 @@ A `/approve`, `/decline`, `/defer <date>`, `/backport` or `/skip` command, or an
 
 ### 5.2 Commit without a PR (rare)
 
-In order:
-
-1. **Marker trailer** in the commit message: `Backport: branch_10x` (backport), `Backport: none` (permanent skip). Comma-separated for several branches. Read with `git interpret-trailers`. Wins over everything below.
-2. **Fork issue** mentioning the pusher/committer: "Backport `<hash> <subject>` to `branch_10x`? Reply `/backport` or `/skip`." The answer becomes `bp:approved` or `bp:declined`.
-
-No LLM guess is used to decide whether to ask. Document the trailer in `dev-docs/` and the commit conventions.
+The automation does not backport it: the committer does so by hand, with `cherry-pick -x`. It is listed in the batch PR body so it stays visible until its trailer appears on the target.
 
 ## 6. Cherry-pick and classification
 
@@ -159,14 +155,14 @@ Escalation PR (fork, base `branch_10x`) body:
 
 Committer options: approve, decline ("I'll do it myself"), defer, or push a fix commit to the bot branch (the fork grants write access to named committers, or they comment suggested changes for the bot to apply). If the bot force-pushes the branch because `main` moved, the diff change resets `bp:approved` to `bp:needs-input`, with a notice.
 
-Age is measured from the commit's date on the source branch. Held commits are listed in the batch PR body with their age. At 4 weeks (configurable per pair), the pusher is notified explicitly (a separate "needs your action" section in the batch PR body, plus a comment on the batch PR that triggers a GitHub notification) so they can act, for example by asking the committer for a decision. Commits with no backport milestone leave the window at 6 weeks and are listed once in the batch PR body (for a no-PR commit, its issue is also closed with `bp:expired`), so nothing disappears silently. Commits whose milestone names the target never expire; they stay held, with the alert repeating weekly after 4 weeks. Automating this follow-up is a later refinement.
+Age is measured from the commit's date on the source branch. Held commits are listed in the batch PR body with their age. At 4 weeks (configurable per pair), the pusher is notified explicitly (a separate "needs your action" section in the batch PR body, plus a comment on the batch PR that triggers a GitHub notification) so they can act, for example by asking the committer for a decision. Unmilestoned PRs and no-PR commits leave the window at 6 weeks and are listed once in the batch PR body, so nothing disappears silently. Commits whose milestone names the target never expire; they stay held, with the alert repeating weekly after 4 weeks. Automating this follow-up is a later refinement.
 
 ## 9. Daily run algorithm
 
 1. Sync fork `branch_10x` from apache (`gh repo sync`). Verify labels exist or abort.
 2. Derive the pending set (section 4).
-3. For each commit, find its fork PR/issue by branch name and act by label:
-   - none: classify and cherry-pick (sections 5 and 6); create a PR/issue only if escalating.
+3. For each commit, find its fork PR by branch name and act by label:
+   - none: classify and cherry-pick (sections 5 and 6); create a PR only if escalating.
    - `needs-input`: nudge if overdue.
    - `approved`: set `ready` once CI is green.
    - `ready`: include in the batch.
@@ -174,9 +170,9 @@ Age is measured from the commit's date on the source branch. Held commits are li
    - `deferred`: skip until its date.
 4. Build or refresh the batch PR; run the full suite.
 5. Handle failures (section 7).
-6. Close PRs/issues whose trailer now appears on apache (`bp:merged`).
+6. Close PRs whose trailer now appears on apache (`bp:merged`). Delete the branches of finished PRs (section 4).
 7. Reconcile (see "No commit falls through the cracks"): every commit in scope must be in exactly one bucket, or the run fails loudly.
-8. Write the run summary into the batch PR body: the batch commits with their classification, the held commits with reason, age and a link to each escalation PR or issue, and the 4-week "needs your action" section. The batch PR is opened or refreshed even when there is nothing to push, so the held list stays visible. There is no separate report.
+8. Write the run summary into the batch PR body: the batch commits with their classification, the held commits with reason, age and a link to each escalation PR, the no-PR commits awaiting a manual backport, and the 4-week "needs your action" section. The batch PR is opened or refreshed even when there is nothing to push, so the held list stays visible. There is no separate report.
 
 ### Pusher routine
 
@@ -212,15 +208,16 @@ Waiting for human input may never produce input, so the design guarantees visibi
 - `backported`: its trailer is on the target.
 - `declined`: closed with `bp:declined`.
 - `in-batch`: in today's batch PR.
-- `held`: an open escalation PR or issue, or a merged PR still lacking a milestone, with its age.
-- `expired`: a no-milestone commit that aged out, listed once.
+- `manual`: a commit with no PR, awaiting its committer's backport.
+- `held`: an open escalation PR, or a merged PR still lacking a milestone, with its age.
+- `expired`: a `manual` or unmilestoned commit that aged out, listed once.
 - `errored`: the cherry-pick, an LLM call or a tool failed. The commit stays pending and is listed; an error never skips a commit.
 
 A commit in none of these, or in two, fails the run.
 
 **Guards**
 - **Milestone is a commitment.** A commit whose PR milestone names the target never expires, so a non-answering committer cannot make it age out. It stays held and the 4-week alert repeats weekly.
-- **Ambiguous commits are findable.** A PR with no milestone is held by the PR itself (section 5.1) and appears in the batch PR body with its age and in the undecided-PRs search link. A commit with no PR gets a fork issue (section 5.2).
+- **Ambiguous commits are findable.** A PR with no milestone is held by the PR itself (section 5.1) and appears in the batch PR body with its age and in the undecided-PRs search link. A commit with no PR is listed as `manual` (section 5.2).
 - **Downtime is not expiry.** Age and expiry are evaluated as of the last successful run. The batch PR header records `last-successful-run`. An independent check (a separate trigger in the cloud; the operator's habit locally) alerts the configured team if there is no success within N days. A scheduled workflow cannot detect its own absence, so a watcher is needed.
 - **Closure is not a decision** unless labeled (section 4). A closed unlabeled object is reopened.
 - **Weak matches are never final.** Subject-match "already backported" results are listed for confirmation (section 4).
@@ -260,7 +257,7 @@ Milestones are incremental. Each is useful on its own and moves one more piece o
 - **Label drift** (manual edits). Mitigation: the workflow validates transitions; unknown combinations are listed in the batch PR body, not acted on.
 - **Fork `branch_10x` drift** from apache. Mitigation: sync at the start of every run; refuse to run if the sync fails.
 - **Cost.** The LLM runs only on conflicts, and tests run on free public runners.
-- **Spam to committers.** One PR or issue per escalated commit, a bounded nudge schedule, and a single digest in the batch PR body.
+- **Spam to committers.** One PR per escalated commit, a bounded nudge schedule, and a single digest in the batch PR body.
 - **A backport falls through the cracks.** Mitigation: the reconciliation invariant and the guards in "No commit falls through the cracks".
 - **Secrets exposure.** Fork-scoped PAT only, with no apache credentials in the bot repo.
 
@@ -271,4 +268,3 @@ None blocking. Decided along the way:
 - The bot repo exists only for scheduling and is built last (section 11).
 - Any source/target pair is supported by configuration; `main` to `branch_10x` is the first.
 - The existing `solr-backport-state.json` is ignored. The lookback window makes migrating it unnecessary; some entries could become escalation PRs later if useful.
-- Whether the marker trailer overrides a PR milestone is not decided; the first version ignores the trailer for commits that have a PR.
