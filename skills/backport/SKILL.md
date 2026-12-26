@@ -1,6 +1,6 @@
 ---
 name: backport
-description: Backport commits from a source branch (default main) to a release branch, with LLM-assisted merge-conflict resolution (hard conflicts go to PRs on your fork for a committer to review) and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Two modes -- give it explicit commit hashes to cherry-pick exactly those (no CI check, caller's responsibility); give it no args to discover what is pending and CI-safe, announce it, and backport all of it without asking. Examples - "/backport deadbeef", "/backport deadbeef cafebabe", "/backport --from branch_10x abcd1234", "/backport".
+description: Backport commits from a source branch (default main) to a release branch, with LLM-assisted merge-conflict resolution (commits needing judgement go to PRs on your fork for a committer to review) and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Two modes -- give it explicit commit hashes to cherry-pick exactly those (no CI check, caller's responsibility); give it no args to discover what is pending and CI-safe, announce it, and backport all of it without asking. Examples - "/backport deadbeef", "/backport deadbeef cafebabe", "/backport --from branch_10x abcd1234", "/backport".
 user_invocable: true
 argument-hint: "[--from <source-branch>] <commit-hash> [<commit-hash> ...]  |  [--ignore-ci-jobs <names>]"
 ---
@@ -35,7 +35,7 @@ step below needs a setting.
   `null` means the platform opener: `open` on macOS, `xdg-open` on Linux (one URL per
   invocation).
 - `escalation_remote` -- name of the git remote for the user's **fork** (never `<upstream>`),
-  where hard conflicts go (see "Escalation"). Required.
+  where escalated commits go (see "Escalation"). Required.
 
 ## Mode selection
 
@@ -234,9 +234,8 @@ git cherry-pick --abort 2>/dev/null; git reset -q --hard && git switch <target> 
    - **Otherwise** (no milestone, excludes the target, declined, held or itself blocked) --
      drop the side branch, then "Mark blocked".
 
-**Any other conflict is never put to the user**: stay on the side branch and follow "Resolve on
-a side branch" then "Classify" (under "Escalation"). Only Classify decides what reaches
-`<target>`.
+**Any other conflict is never put to the user**: hand it to a "Backport subagent" (under
+"Escalation"). Only its "Decide" verdict lets it reach `<target>`.
 
 **Lockfile conflicts** are never resolved by merging their markers, only by regeneration, after
 any other conflicts are resolved:
@@ -296,10 +295,9 @@ On failure in the commit just picked:
 python3 ${CLAUDE_PLUGIN_ROOT}/skills/backport/scripts/pick.py reopen <target>
 ```
 
-This moves it, uncommitted, to a side branch. Fix it there and follow "Resolve on a side branch"
-and "Classify"; commit with `git commit -F <message_file>` after adding what you changed and why.
-A commit that already went through Classify is reopened the same way. If the failure is in an
-earlier commit, report it and stop.
+This moves it, uncommitted, to a side branch; hand that to a "Backport subagent". A commit a
+subagent already worked on is reopened the same way. If the failure is in an earlier commit,
+hand a subagent that commit, the failure and the branch.
 
 ### D4b. Precommit validation (always, after all commits applied)
 
@@ -414,6 +412,11 @@ Leave the working tree as-is and tell the user how to inspect
 (`git status`, `./gradlew :solr:core:test --tests …` for re-running a single test). Re-run
 individual tests locally with plain `./gradlew`.
 
+A failure not explained that way goes to a "Backport subagent", which finds the commit at fault
+and fixes it or says to escalate. To escalate a commit already on `<target>` (unpushed):
+`git branch <branch> <sha>`, then `git rebase --onto <sha>~1 <sha> <target>`, and open its PR
+from `<branch>`.
+
 In the summary (D6), report tests as: `not run` / `passed (phase A only)` /
 `passed (phase A+B)` / `running (phase B, background)` / `failed (phase A)` / `failed (phase B)`.
 
@@ -505,8 +508,11 @@ This is the last step.
 
 ## Escalation
 
-A conflict that is hard to resolve goes to a PR on the user's fork for the original committer,
-and the run carries on without it. Easy resolutions are applied without asking. Setting
+Run `git commit`, `git push` and `gh pr create` each as its own command, not chained with `&&` or
+`;`: commit guards reject chained ones.
+
+A commit that needs a committer's judgement goes to a PR on the user's fork, and the run carries
+on without it. Everything else is applied without asking. Setting
 `escalation_remote` is the user's standing permission to push `backport/<target>/*` branches and to fast-forward `<target>` on
 that remote, to open, label, review, comment on and close PRs on that fork, and to add or
 remove the `bp:blocked` label and comment on `apache/solr` PRs as in "Mark blocked" -- nothing
@@ -517,6 +523,23 @@ Every PR body, review and comment the skill posts starts with `🤖 backport-bot
 `<fork>` is the `owner/name` from `git remote get-url <escalation_remote>`. Stop if it is
 `apache/solr`. The fork needs the labels `bp:needs-input`, `bp:approved`,
 `bp:declined` and `bp:merged`; if one is missing, say so and stop.
+
+### Backport subagent
+
+Each commit that conflicts, fails to compile or fails a test gets its own subagent (`Agent`,
+`general-purpose`), one at a time since they share the checkout. Give it the commit, PR number,
+target, side branch, the failure, and this file's path. It does all of it, so that whoever judges
+the result is the one who did the work:
+
+1. read the target branch's backport notes, if any (`git ls-files '*backport.md'`), then the
+   three checks under D4;
+2. "Resolve on a side branch" (or the fix);
+3. run the tests the commit touches;
+4. "Decide".
+
+It never switches to `<target>`, pushes or posts. It returns the verdict (`apply`, `escalate`,
+`already-applied`, or the missing prerequisite), what differs and why, the test results and, to
+escalate, the PR body and `review.json` files. You then carry out the verdict.
 
 ### Held commits
 
@@ -594,31 +617,44 @@ Then, **before committing**, `git add -u`, run `./gradlew --console=plain compil
 what it finds (porting a test included), so the pick ends up as one complete commit. If a
 resolution isn't credible, leave that file's conflict markers in.
 
-Commit with `GIT_EDITOR=: git cherry-pick --continue`. If the content changed in substance,
-instead write the message to a file (the original's, its `(cherry picked from commit <sha>)`
+Commit with `GIT_EDITOR=: git cherry-pick --continue`. If anything beyond trivial changed (see
+"Decide"), instead write the message to a file (the original's, its `(cherry picked from commit <sha>)`
 line, what differs and why, a `Generated-by: Claude Code` trailer) and `git commit -F <file>`.
 Don't use `--amend`; commit guards reject it.
 
-### Classify
+### Decide
 
-Compare the original with the result: `git range-diff <sha>^! HEAD^!`. It is **easy** only if
-all of these hold, otherwise **hard**:
-- differences are confined to context lines, imports, renames and whitespace;
-- no non-test logic differs, nothing was deleted or moved, no signature changed;
-- every touched file exists on the target, and it compiles;
-- a second, skeptical pass finds the change semantically equivalent to the original.
+Compare the original with the result: `git range-diff <sha>^! HEAD^!`. The tests the commit
+touches must pass.
 
-Any doubt means hard.
+**Trivial** differences only (nearby-line context, imports, renames, whitespace, Java language
+level or similar mechanical API substitutions) -> **apply**.
 
-**Easy:** `git switch <target>`, `git merge --ff-only <branch>`, `git branch -d <branch>`. Record
+Anything more: **escalate** if any of these is true, otherwise **apply**, saying what differs in
+the commit message.
+- shipped behavior differs from the original;
+- public API, configuration or defaults differ;
+- the adaptation involves a wire or persisted format (javabin, ZooKeeper state, index);
+- test coverage is lost: a test or assertion dropped, disabled or weakened;
+- new non-test logic had to be written, or part of another commit borrowed;
+- it is a security fix.
+
+Also **escalate**, trivial or not, if:
+- the touched tests can't be run or can't be made to pass;
+- conflict markers remain;
+- the commit edits a `major-changes-in-solr-*.adoc` that isn't on the target: the author put the
+  note in the wrong version's file. Don't drop the note or move it to another file to get past
+  this.
+
+**Apply:** `git switch <target>`, `git merge --ff-only <branch>`, `git branch -d <branch>`. Record
 `resolved-by-llm` and note what differed in the D6 summary.
 
-**Hard, but not publishable** -- the commit has no PR, or is not reachable from
+**Escalate, but not publishable** -- the commit has no PR, or is not reachable from
 `<upstream>/<source>` (`git merge-base --is-ancestor`), so it may be private, e.g. an embargoed
 security fix. **Never push it.** Keep the local branch, switch back to the target, record
 `manual`, and tell the user the branch name and what needs deciding.
 
-**Hard:** get the merger (`gh pr view <N> --repo apache/solr --json mergedBy`), write the PR body
+**Escalate:** get the merger (`gh pr view <N> --repo apache/solr --json mergedBy`), write the PR body
 to a scratchpad file. Then move the commit onto apache's target, resolving again if needed (name
 any unpushed commit of this batch it depends on in the PR):
 
@@ -657,13 +693,13 @@ You may also commit to this branch, if you have write access to this fork.
 
 **AI recommendation:** <approve / change / decline>, <confidence>. Analysis is in the review below.
 
-<!-- bp-meta {"hash": "<sha>", "class": "hard", "reason": "<short>"} -->
+<!-- bp-meta {"hash": "<sha>", "class": "escalated", "reason": "<short>"} -->
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 ```
 
 The analysis goes in `<review.json>`: `{"event": "COMMENT", "body": ..., "comments": [...]}`.
-- `body`: starts with `🤖 backport-bot:`; why it is hard; behavior differences from the original; risks and what
+- `body`: starts with `🤖 backport-bot:`; which "Decide" rule made it escalate; behavior differences from the original; risks and what
   to check closely; missing prerequisite if any; compile result (tests not run); "Unresolved
   (markers left in)" files; one line for all trivial adjustments (e.g. "imports in A.java,
   B.java"); the range-diff in a `<details>` block.

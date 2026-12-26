@@ -62,7 +62,7 @@ any key in your own `~/.claude/solr-backport-config.json` (don't edit the shippe
 and create the labels `bp:needs-input`, `bp:approved`, `bp:declined` and `bp:merged` there.
 Setting it also lets the skill label an `apache/solr` PR `bp:blocked` and comment on it when a
 prerequisite isn't on the target. A committer can do the same by hand with a "blocked by #N"
-comment. Hard merge conflicts become PRs on your fork for the original committer instead of questions
+comment. Commits needing a committer's judgement become PRs on your fork for the original committer instead of questions
 to you. See `docs/backport-automation.md`.
 
 ## Backport coordination

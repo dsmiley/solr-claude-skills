@@ -110,17 +110,9 @@ For each candidate:
 
 No fork PR: there would be nothing to show. The commit's PR keeps its milestone, gets the `bp:blocked` label and a `🤖 backport-bot:` comment naming the blockers (a committer may also add both by hand, "blocked by #N"). Discovery lists labeled PRs regardless of age and retries once every blocker is on the target. A prerequisite merely waiting on CI just waits, unlabeled.
 
-### Easy vs hard
+### Apply or escalate
 
-Deterministic signals first:
-
-- **Interdiff** between the original patch and the backported patch. Easy means it differs only in context lines, imports, renames or whitespace.
-- Escalate if non-test logic differs, code was deleted or moved, a signature changed, or conflict hunks exceed a size threshold.
-- Escalate if the commit touches files that do not exist on the branch.
-
-Then an adversarial LLM pass: "Is the backported change semantically equivalent to the original, apart from branch drift?" Any doubt means escalate.
-
-Thresholds are tuned when a classification looks wrong (section 10).
+The subagent that did the backport decides; the `backport` skill's "Decide" section holds the rules. Trivial conflicts with passing tests are applied. Otherwise it escalates for changed behavior, API, configuration or formats, lost test coverage, new logic, or a security fix; and always when a `major-changes-in-solr-*.adoc` it edits isn't on the target. A planned `backport.md` on the target branch will add branch-specific guidance.
 
 ## 7. Testing
 
