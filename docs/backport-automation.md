@@ -59,7 +59,7 @@ The long-term aim is for the Apache project to own this, so any committer can ru
 ### Derived on every run (never stored)
 
 - **Already backported:** `(cherry picked from commit <hash>)` trailer from `cherry-pick -x` on `apache/branch_10x`. Also `git cherry` patch-id equivalence. Subject match is a last resort and never silently marks a commit done: such matches are listed in the batch PR body for confirmation (known false positives; see skill audit notes). The pusher must keep the `-x` trailer.
-- **Pending set:** commits on the source branch not on the target, within the pair's lookback window (default 6 weeks), minus declined ones. Older commits are out of scope, so history never has to be cleared or backfilled. Age is measured as of the last successful run, so downtime never ages anything out, and commits whose PR milestone names the target never expire (see "No commit falls through the cracks").
+- **Pending set:** commits on the source branch not on the target, within the pair's lookback window (default 6 weeks), minus declined ones. Older commits are out of scope, so history never has to be cleared or backfilled. Today's skill measures the window by commit date and applies it to every commit; the two guards in "No commit falls through the cracks" (downtime is not expiry, milestoned commits never expire) are not yet built.
 - **Should-backport signal:** PR milestone (commits with a PR), on the commit's PR. Commits without a PR are backported by hand (section 5.2).
 
 ### Held state (on fork PRs)
@@ -108,7 +108,7 @@ For each candidate:
 
 ### Missing prerequisite
 
-No fork PR: there would be nothing to show. If the prerequisite is pending backport (milestone covers the target or is unset, or it is held), the commit waits and is listed, with no stored state. If it isn't coming, the bot sets the PR milestone to the next release line (removing it when that is only `main`) and comments `🤖 backport-bot:` naming the blockers. If someone restores the milestone, the bot does not move it again; it opens an exception PR instead.
+No fork PR: there would be nothing to show. The commit's PR keeps its milestone, gets the `bp:blocked` label and a `🤖 backport-bot:` comment naming the blockers (a committer may also add both by hand, "blocked by #N"). Discovery lists labeled PRs regardless of age and retries once every blocker is on the target. A prerequisite merely waiting on CI just waits, unlabeled.
 
 ### Easy vs hard
 
@@ -271,4 +271,4 @@ None blocking. Decided along the way:
 
 - The bot repo exists only for scheduling and is built last (section 11).
 - Any source/target pair is supported by configuration; `main` to `branch_10x` is the first.
-- The existing `solr-backport-state.json` is ignored. The lookback window makes migrating it unnecessary; some entries could become escalation PRs later if useful.
+- The skills keep no state file, and an existing `solr-backport-state.json` is ignored. The lookback window makes migrating it unnecessary; some entries could become escalation PRs later if useful.

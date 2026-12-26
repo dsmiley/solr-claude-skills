@@ -15,7 +15,6 @@ from datetime import datetime, timezone
 
 import backport_common as bc
 
-TRAILER_RE = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")
 COMMITTER_TEAM = "orgs/apache/teams/solr-committers"
 BUCKETS = ("held", "changes", "approved", "declined", "reopen", "done")
 
@@ -78,7 +77,7 @@ def main():
 
     target = bc.debase(args.target)
     bc.git("fetch", bc.upstream_remote(), target)
-    ported = TRAILER_RE.findall(bc.git(
+    ported = bc.TRAILER_RE.findall(bc.git(
         "log", bc.qualify(target), "--since=6 months ago",
         "--grep=cherry picked from commit", "--format=%B"))
     prs = json.loads(subprocess.run(

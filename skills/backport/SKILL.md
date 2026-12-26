@@ -1,8 +1,8 @@
 ---
 name: backport
-description: Backport commits from a source branch (default main) to a release branch, with LLM-assisted merge-conflict resolution (hard conflicts go to PRs on your fork for a committer to review) and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Two modes -- give it explicit commit hashes to cherry-pick exactly those (no CI check, caller's responsibility); give it no args to triage-and-execute (discover pending commits, resolve ambiguous milestones, select what's CI-safe, then execute) in one run. Examples - "/backport deadbeef", "/backport deadbeef cafebabe", "/backport --from branch_10x abcd1234", "/backport".
+description: Backport commits from a source branch (default main) to a release branch, with LLM-assisted merge-conflict resolution (hard conflicts go to PRs on your fork for a committer to review) and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Two modes -- give it explicit commit hashes to cherry-pick exactly those (no CI check, caller's responsibility); give it no args to discover what is pending and CI-safe, announce it, and backport all of it without asking. Examples - "/backport deadbeef", "/backport deadbeef cafebabe", "/backport --from branch_10x abcd1234", "/backport".
 user_invocable: true
-argument-hint: "[--from <source-branch>] <commit-hash> [<commit-hash> ...]  |  [--committer <pattern>] [--all-committers] [--since <duration>] [--refresh]"
+argument-hint: "[--from <source-branch>] <commit-hash> [<commit-hash> ...]  |  [--ignore-ci-jobs <names>]"
 ---
 
 # backport
@@ -42,337 +42,73 @@ step below needs a setting.
 - **One or more commit hashes given** (optionally with `--from <source-branch>`) -> **Direct
   mode**: skip straight to cherry-picking exactly those commits. No CI check happens -- the
   caller is responsible for only handing this commits that are already CI-verified.
-- **No commit hashes given** -> **Triage mode**: run discovery + milestone resolution + selection
-  (the same two-stage pipeline as the `backport-discover` skill), then execute whatever
-  cherry-pick candidates come out of it, per target branch.
+- **No commit hashes given** -> **Discovery mode**: backport everything pending and CI-safe,
+  without asking which.
+
+Nothing is stored between runs: what's done, pending or waiting is re-derived from git, GitHub PR
+milestones and fork PRs.
 
 ---
 
-## Triage mode (no args)
+## Discovery mode (no args)
 
-### T1. Parse args
+### T1. Target branch
 
-- `--committer <pattern>` (optional). Regex, case-insensitive, matched against git committer
-  name/email or (when a PR exists) the GitHub merger login. Scopes which ambiguous milestone
-  entries get surfaced for resolution in T4.
-- `--all-committers` (optional, default off). Without it, ambiguous-milestone resolution
-  auto-scopes to your own git `user.email`. Ignored if `--committer` is also given.
-- `--since <duration>` (default `1 month ago`)
-- `--refresh` (force re-fetch of cached GitHub metadata instead of using the cache)
-- `--ignore-ci-jobs <names>` (optional, comma-separated CI job names as shown in T6, e.g.
-  `docker-nightly`). Excludes them from the CI high-water-mark for this run only -- for the
-  occasional known-broken job unrelated to the backports. There is deliberately no persistent
-  default; ignoring a job is an exception, so state it out loud in T6 each time.
+From `git branch --show-current`: `branch_9x` -> `branch_9x`; `main` or `branch_10x` ->
+`branch_10x`; anything else -> `AskUserQuestion` (header "Target branch", `branch_10x` /
+`branch_9x` / "Other"). One target per run. Targets are bare names; qualify with `<upstream>/`
+only in git commands.
 
-### T1b. Determine target branch
-
-Infer from the current branch (`git branch --show-current`):
-- `branch_9x` -> target = `branch_9x`.
-- `main` or `branch_10x` -> target = `branch_10x`.
-- anything else -> `AskUserQuestion` (header "Target branch", single-select, options
-  `branch_10x` / `branch_9x` / "Other") to pick the target explicitly.
-
-Targets are always bare branch names (`branch_10x`, not `<upstream>/branch_10x`) -- that's the
-convention used consistently across the state file, `backport-discover.py`/`backport-selector.py`
-CLI args and JSON output, and this skill's own `<target>` git-command templates below. The
-remote qualification happens only at the point of an actual git operation (`git fetch <upstream>`,
-`git pull <upstream> <target>`, `<upstream>/<target>` as a ref) -- never store or pass around a
-pre-qualified value, since a stray remote prefix silently breaks state-file key lookups in the
-discover/selector scripts.
-
-Wrap the result as a single-element `targets` list, used everywhere T3-T10 below reference
-"target(s)". Each session backports to exactly one target branch; to backport to both 10x and
-9x, run separate sessions from separate working trees.
-
-### T2. Ensure the state file exists
-
-Check `~/.claude/solr-backport-state.json`. If missing, tell the user:
-
-> State file not found. Initialize it once with: `echo '{}' > ~/.claude/solr-backport-state.json`
-
-and stop. Do not create it automatically.
-
-### T3. Run Stage 1 (discover + refresh)
+### T2. Discover
 
 ```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/skills/backport-discover/scripts/backport-discover.py \
-  --since "<since>" \
-  [--committer "<committer>"] \
-  [--all-committers] \
-  --state-file ~/.claude/solr-backport-state.json \
-  --targets "<comma-joined targets from T1b>" \
-  [--refresh]
-```
-
-Parse the JSON it prints: `milestone_changes`, `reopened_skips`, `overdue_no_milestone`,
-`ambiguous_pr`, `ambiguous_no_pr`, `committer_filter`. This also refreshes GitHub PR metadata in
-the state file for every pending commit, not just ones matching the committer scope, and sweeps
-every GitHub PR updated since the last run so a milestone edited on *any* cached PR -- however old
--- is picked up (the first run after a long gap can report many changes at once).
-
-### T3b. Report milestone changes and reopened skips
-
-If `milestone_changes` is non-empty, render `subject`, `old -> new` (`none` for null). These are
-informational: the selector in T5 already reflects the new milestones. A change from `9.x` to
-`10.x` means branch_9x is no longer required; `10.x` -> `9.x` or `none`/`11.x` -> `10.x` means a
-commit now needs backporting that previously didn't.
-
-If `reopened_skips` is non-empty, render `subject`, `target`, `reason`, `decided_under -> now`, and
-say: "These were skipped under a different milestone; they're proposed again in T7 unless skipped
-again." No prompt needed here.
-
-### T4. Resolve ambiguous milestones
-
-Tell the user the committer scope in effect (`committer_filter`, or "everyone" if null).
-
-First, `overdue_no_milestone` (independent of the committer scope -- it covers everyone, so the
-process doesn't depend on any one committer noticing): pending commits older than 5 days that
-still have no milestone. Each is reported once (the script flags it in the state file), so render
-the table now -- DATE / AUTHOR / SUBJECT / PR -- and say these are a one-time heads-up that someone
-may have forgotten to set a milestone (it isn't repeated next run; they stay in T9's residual
-list). Don't prompt: open each entry's PR (`https://github.com/apache/solr/pull/<N>`) with
-`browser_command` (see Configuration) so the user can set the milestone or leave it, then carry
-on without waiting. A later run's discover sweep picks up any change.
-
-Drop entries from `ambiguous_pr` whose PR has a `<!-- bp-milestone` comment (the bot removed that
-milestone); list them instead of asking.
-
-For each entry in `ambiguous_pr`, `AskUserQuestion` (header "Milestone", options `9.x` / `10.x` /
-`11.x` / "Skip for now"), batching in groups of 4 if there are more than 4 entries. If not
-skipped:
-
-```bash
-gh pr edit <pr_number> --milestone "<value>"
-```
-
-For each entry in `ambiguous_no_pr` with a `SOLR-XXXXX`-prefixed subject, first check whether the
-underlying JIRA issue already has an established milestone from a *different* commit/PR under the
-same key -- a commit lacking its own PR (a direct push, or a small follow-up fix) doesn't mean the
-JIRA issue itself is milestone-less, only that *this* commit has no PR to read one off of:
-
-```bash
-gh pr list --search "SOLR-XXXXX" --state merged --json number,title,milestone --limit 20
-```
-
-Also check the state file for other subjects sharing the same `SOLR-XXXXX` prefix with a
-`gh.milestone` or `milestone_override` already set. If a milestone turns up either way, use it
-directly (write it via the snippet below, skip the prompt) -- don't ask the user to guess a
-milestone from the commit's own subject text alone (e.g. inferring `10.x` from "since = 10.1"):
-that can contradict the ticket's real, already-established milestone and cause a premature
-"ready to resolve" in T7 for a release line that hasn't actually been backported yet.
-
-Otherwise, same shape as `ambiguous_pr`: `AskUserQuestion` (header "Milestone", options `9.x` /
-`10.x` / `11.x` / "Skip for now"), batching in groups of 4 if there are more than 4 entries. If
-not skipped, there's no PR to attach a milestone to, so write it into the state file instead:
-
-```bash
-python3 -c "
-import json
-from datetime import datetime, timezone
-path = '$HOME/.claude/solr-backport-state.json'
-with open(path) as f:
-    state = json.load(f)
-state['subjects']['<subject>']['milestone_override'] = '<value>'
-state['subjects']['<subject>']['updated_at'] = datetime.now(timezone.utc).isoformat()
-with open(path, 'w') as f:
-    json.dump(state, f, indent=2, sort_keys=True)
-    f.write('\n')
-"
-```
-
-"Skip for now" records nothing -- it stays ambiguous and is re-proposed next run.
-
-### T5. Run Stage 2 (select)
-
-```bash
-python3 ${CLAUDE_PLUGIN_ROOT}/skills/backport-discover/scripts/backport-selector.py \
-  --target "<target>" \
-  --state-file ~/.claude/solr-backport-state.json \
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/backport-discover/scripts/discover.py --target <target> \
   [--ignore-ci-jobs "<names>"]
 ```
 
-Run once per target in the T1b `targets` list. Parse each run's JSON: `cherry_pick`,
-`pending_ci`, `needs_milestone`, `needs_10x_backport`, `blocked`, `ci_status`, `target`.
+It prints `cherry_pick`, `pending_ci`, `needs_10x_backport`, `undecided`, `manual`, `errored`,
+`blocked`, `unlabel`, `ci_status` and `source`. For each PR number in `unlabel`:
+`gh pr edit <N> --repo apache/solr --remove-label bp:blocked`. `--ignore-ci-jobs` is for a known-broken unrelated job, only when the
+user asks; say so in the report. Then run "Held commits" (under "Escalation") and apply it to
+`cherry_pick`.
 
-`backport-selector.py` chains branch_9x through branch_10x: a commit destined for branch_9x is
-cherry-picked from branch_10x's own copy (not re-derived from main), since that copy may already
-carry corrections made during the main -> branch_10x backport (e.g. a `@Deprecated(since=...)`
-tag fixed from main's next-major version to 10x's next point release). See the "Chained sourcing"
-note in `backport-selector.py`'s own docstring for the full rationale and the incident that
-prompted it. This means a branch_9x commit not yet on branch_10x can't be sourced at all yet --
-`needs_10x_backport` holds those (see T6b).
+### T3. Audit the candidates
 
-### T6. CI status summary
-
-Render `ci_status.jobs` as a table. For a `branch_10x` target run this reflects `--source` (main).
-For a `branch_9x` target run it instead reflects **branch_10x's own CI** (Solr-Test-10.x etc.),
-per the chained-sourcing note above -- the two Stage 2 runs are no longer necessarily identical,
-so render each target's `ci_status` separately rather than assuming they match:
-
-```
-JOB                         LATEST STATUS   FRONTIER (last green)
-Solr-Lint-main              SUCCESS         595f760b  2026-07-09T00:14Z
-Solr-Test-main              SUCCESS         595f760b  2026-07-09T00:14Z
-Solr-TestIntegration-main   FAILURE         b8af94ab  2026-07-08T03:18Z  (build: <latest_build_url>)
-docker-nightly              failure         (ignored -- excluded from the high-water-mark)
-```
-
-Only show the `(build: ...)` link when `latest_status` isn't a pass. A job with `ignored: true`
-(from `--ignore-ci-jobs`) shows its status but is labeled ignored instead of a frontier. State the
-`high_water_mark` plainly: "CI high-water-mark: `<sha>` -- commits after this are held back in
-Pending CI below." When any job was ignored, name it in that sentence so the exception is visible.
-
-### T6b. Needs-10x-backport list (branch_9x target only)
-
-Same table shape as T7 below, labeled "Needs branch_10x backport first -- not proposed for
-branch_9x until landed there." Informational only, no `AskUserQuestion`: these commits require a
-separate `/backport` run against `branch_10x` (from a `main`/`branch_10x` checkout) before they'll
-appear as branch_9x candidates. Empty for `branch_10x` target runs (chaining only applies to
-branch_9x).
-
-### T6c. Blocked list
-
-If `blocked` is non-empty, same table shape as T7 plus `reason` and `blocked_by`, labeled "Deferred
-until a prerequisite lands -- proposed automatically once every `blocked_by` subject is on the
-target." Informational only, no `AskUserQuestion`.
-
-### T7. Cherry-pick selection and execution
-
-First run "Held commits" (under "Escalation") and apply it to `cherry_pick` before rendering
-anything.
-
-For each target with `cherry_pick` entries, render a table:
-
-```
-DATE        AUTHOR          SUBJECT
-2026-07-01  dsmiley         SOLR-18267: Add flat vector index with no HNSW
-```
-
-If all targets are empty, say so and skip to T8.
-
-**Audit before offering.** "Not yet on the target" is decided by exact subject match, which misses
-commits that landed under a different subject: a second PR number appended (`(#3895) (#3914)`), a
-hand-written `(cherry-pick from #NNNN)` note, a retitled squash-merge, or a reimplementation under
-another JIRA key. For each candidate, grep the target's history for its JIRA key and PR number:
+Subject and trailer matching misses commits that landed differently (a second PR number
+appended, a retitled squash, a reimplementation). For each candidate:
 
 ```bash
 git log --oneline <upstream>/<target> --grep "SOLR-XXXXX" --grep "#NNNN"
-```
-
-Show any hits next to the candidate. Where a hit is clearly the same change, don't offer the
-commit: record it as `ported-different-subject` (write-back below) and say so.
-
-**Revert check.** Also look on the source branch for a later revert of each candidate (the
-subject-match above can't see it), and for candidates that are themselves reverts:
-
-```bash
 git log --oneline <upstream>/<source> --grep 'Revert ".*#NNNN' --grep "This reverts commit <sha>"
 ```
 
-Advise per case, shown next to the candidate:
-- **Candidate and its revert are both pending:** recommend skipping both (`not-applicable`,
-  reason "reverted on main").
-- **Candidate already backported, its revert pending:** flag it prominently and recommend
-  backporting the revert -- the original is live on the target and was likely a mistake.
-- **Candidate is a revert whose original isn't on the target:** recommend skipping it.
+Without asking, drop a candidate and give the reason when:
+- a hit on the target is clearly the same change -- or might be (say which, for the user to check);
+- it and its revert are both pending (drop both);
+- it is a revert of a commit that isn't on the target.
 
-Never offer an original as a plain candidate while an un-backported revert of it exists.
+If the target has a commit whose revert is pending, backport the revert and say so prominently.
 
-For each non-empty target, use `AskUserQuestion` (multiSelect, header "Backport to `<branch>`?")
-listing `<short-sha> <subject>` per commit, batching in groups of 4 if there are more than 4
-candidates. If the user dismisses without answering, stop and wait for direction rather than
-assuming empty selections.
+### T4. Say what you're going to do
 
-For each target with selections: jump to **Execution** below with `<target>` already known (skip
-step D2's target-branch prompt) and the selected SHAs (oldest-first, as given) as the commit
-list. After Execution's summary (step D6) completes for this batch, write each commit's result
-back into the state file:
+Before changing anything, print the plan. Then proceed without waiting.
 
-- `clean`, `resolved-by-llm`, `from-pr` -> status `backported`
-- `already-applied` -> status `ported-different-subject`
-- `not-applicable` -> status `skip`, `kind: permanent`, with the one-line `reason` from D4 and
-  `milestone_at_decision` (the milestone as it stands now). It's
-  final only while that milestone is unchanged: the discover sweep reopens it if the PR's
-  milestone later changes.
-- `deferred` (manual override, T10) -> status `deferred` with
-  `reason` and `blocked_by` (the prerequisite commits' subjects)
-- `escalated`, `manual`, `waiting`, `milestone-moved` -> no change (the PR, or the next run, tracks it)
-
-Write via an inline `python3 -c` snippet that does two things in one pass: writes each commit's
-status, and -- for the ones that flip a `SOLR-XXXX`-prefixed subject to fully complete across
-*every* release line its milestone requires -- collects those JIRA keys to hand to D7. This is
-the only place completion is ever checked; it deliberately doesn't rescan the whole state file,
-only the subjects just written this batch:
-
-```python
-import json, re
-path = "$HOME/.claude/solr-backport-state.json"
-with open(path) as f:
-    state = json.load(f)
-
-KNOWN_LINES = {"branch_9x": 9, "branch_10x": 10}
-DONE_STATUSES = {"backported", "ported-different-subject"}
-branch = "<target>"
-now = "<current UTC ISO timestamp>"
-# this batch only; each value is the full per-target entry, e.g.
-#   {"status": "backported"}
-#   {"status": "skip", "kind": "permanent", "reason": "...", "milestone_at_decision": "10.x", "decided_at": now}
-#   {"status": "deferred", "reason": "...", "blocked_by": ["<subject>"]}
-updates = {"<subject1>": {"status": "backported"}, "<subject2>": {"status": "backported"}}
-
-ready_to_resolve = []
-for subject, target_entry in updates.items():
-    status = target_entry["status"]
-    entry = state["subjects"][subject]
-    entry.setdefault("targets", {})[branch] = target_entry
-    entry["updated_at"] = now
-
-    m = re.match(r"^(SOLR-\d+)", subject)
-    if not m or status not in DONE_STATUSES:
-        continue
-    gh = entry.get("gh") or {}
-    milestone = gh.get("milestone") or entry.get("milestone_override")
-    mm = re.match(r"^(\d+)\.x$", (milestone or "").strip())
-    if not mm:
-        continue
-    required = {b for b, num in KNOWN_LINES.items() if num >= int(mm.group(1))}
-    if all(entry.get("targets", {}).get(b, {}).get("status") in DONE_STATUSES for b in required):
-        ready_to_resolve.append(m.group(1))
-
-with open(path, "w") as f:
-    json.dump(state, f, indent=2, sort_keys=True)
-    f.write("\n")
-
-print(json.dumps(ready_to_resolve))
+```
+Backporting to branch_10x:
+HASH      COMMIT                                                     MILESTONE
+1a2b3c4d  SOLR-18267: Add flat vector index with no HNSW (#1234)     10.x
 ```
 
-Capture `ready_to_resolve` (a list of JIRA keys) for use in D7. Note this only checks
-`KNOWN_LINES` -- if a required line was completed outside this tool's tracking (a manual
-cherry-pick, or history predating this state file), it won't be detected and the key just won't
-appear here; it's a one-shot check, not a recurring scan.
+Below it, only the non-empty ones, same columns plus age in days: dropped by the audit (with
+reason), pending CI (state the CI high-water-mark), needs `branch_10x` first, no milestone,
+no PR (backport by hand), blocked (with blockers), lookup errors, held fork PRs. Link PRs. Flag anything 28 days or
+older that isn't being backported: it leaves the 6-week window at 42. For commits without a
+milestone, also link the search
+`https://github.com/apache/solr/pulls?q=is:pr+is:merged+base:main+no:milestone`.
 
-Then return here and continue with the next target (if T1b's list has more than one), then
-proceed to T8.
+### T5. Execute
 
-### T8. Pending CI list
-
-Same table shape as T7, labeled "Pending CI verification -- newer than the high-water-mark, not
-yet actionable." Informational only, no `AskUserQuestion`.
-
-### T9. Needs-milestone list (residual)
-
-Anything still in `needs_milestone` after T4 was deferred ("Skip for now"), reported as overdue in T4, or outside this run's committer scope. Render: date, author, subject. Mention
-rerunning with `--all-committers` to widen scope.
-
-### T10. Manual overrides (escape hatch)
-
-Ask: "Any commits need a manual status override -- already ported under a different subject,
-skip, or defer?" If yes, `AskUserQuestion` multiSelect over all commits seen this run (cherry-pick
-+ pending-ci + needs-milestone combined), then for each selected commit ask target branch(es) and
-status (`ported-different-subject` / `skip` / `deferred`) and a one-line reason (required for `skip`
-and `deferred`; for `skip`, also ask permanent vs deferred, and record `milestone_at_decision`;
-for `deferred`, optionally `blocked_by`). Write via the same inline `python3 -c` pattern as T7,
-using the per-target entry shapes shown there.
+If there are candidates (or approved fork PRs), run **Execution** with them, oldest first.
 
 ---
 
@@ -381,7 +117,7 @@ using the per-target entry shapes shown there.
 ### D1. Parse args
 
 - Argv: optional `--from <source-branch>` (default `main`), then one or more commit hashes
-  (short or long). Empty hash list with no other args falls through to Triage mode instead (see
+  (short or long). Empty hash list with no other args falls through to Discovery mode instead (see
   Mode selection above) -- this step only applies once hashes are confirmed present.
 - Source branch = value of `--from`, else `main`.
 - Commits are assumed to be valid and already in oldest-first order.
@@ -399,7 +135,8 @@ Infer from the current branch recorded in D1:
 - anything else -> `AskUserQuestion` with options: `branch_10x` (default/first), `branch_9x`,
   plus "Other" so the user can type any branch name. Header: "Target branch".
 
-(Skipped entirely when arriving from Triage mode T7 -- target branch is already known there.)
+(Skipped in Discovery mode -- the target is already known.) Before changing anything, print each
+given commit's hash, first line and milestone, as in T4; then proceed.
 
 After getting the answer, note that cherry-picks create new SHAs, so the original commit SHAs
 from the source branch will never appear verbatim on the target branch. No automatic
@@ -470,7 +207,7 @@ If none, treat as a hard failure: stop the skill with the error output.
    The same fix is often landed on release branches via a *separate PR* (different `(#NNNN)`
    suffix, so subject-matching missed it). A telltale sign is a conflict where the HEAD side
    already contains the incoming feature's code. If found: `git cherry-pick --abort`, record as
-   `ported-different-subject` (note the existing SHA/PR), and continue to the next commit. Do
+   `already-applied` (note the existing SHA/PR), and continue to the next commit. Do
    this check *before* reading any large conflicted file.
 
 2. **Rename/content misdetection.** Git sometimes pairs an incoming file with an *unrelated*
@@ -501,11 +238,10 @@ If none, treat as a hard failure: stop the skill with the error output.
    Then act without asking. Never force the commit in.
    - **It's in this run's candidates** -- cherry-pick it first (and anything it needs, oldest
      first), then retry this commit.
-   - **It's pending** (its milestone covers the target, or it has none yet, or it is held in a
-     fork PR) -- `git cherry-pick --abort`, record `waiting`: nothing is stored, so each run
-     re-derives it. D6 lists "`<commit>` waits on `<prerequisite>` (N days)".
-   - **It isn't coming** (milestone excludes the target, or declined) -- `git cherry-pick
-     --abort`, then "Move the milestone".
+   - **It's waiting on CI** (in `pending_ci`) -- `git cherry-pick --abort`, record `waiting`; a
+     later run picks it up.
+   - **Otherwise** (no milestone, excludes the target, declined, held or itself blocked) --
+     `git cherry-pick --abort`, then "Mark blocked".
 
 **Any other conflict is never put to the user.** If only lockfiles (`*.lockfile`) conflict,
 resolve them as below and continue. Otherwise `git cherry-pick --abort` and follow "Escalation".
@@ -521,36 +257,28 @@ git add -u
 
 Record `resolved-by-lockfile-regen` (plus `resolved-by-llm` if other files conflicted too).
 
-### Move the milestone
+### Mark blocked
 
-A milestone `N.x` means `branch_Nx` and every later line get the commit. No PR -> record
-`manual`; nothing to move.
-
-First look for an earlier bot comment:
-`gh pr view <N> --repo apache/solr --json comments` containing `<!-- bp-milestone <target> -->`.
-If there is one, someone has restored the milestone on purpose: **don't move it again**, follow
-"Escalation" instead.
-
-Otherwise set it to the next release line after the target (`branch_9x` -> `10.x`), or remove it
-when that line is only `main` (`branch_10x`), then comment:
+The commit keeps its milestone; the label records that it still has to come. Discovery then
+lists it, however old, without retrying until the blockers are on the target. No PR -> record
+`manual`.
 
 ```bash
-gh pr edit <N> --repo apache/solr --milestone "<next>.x"   # or --remove-milestone
+gh pr edit <N> --repo apache/solr --add-label bp:blocked
 gh pr comment <N> --repo apache/solr --body-file <file>
 ```
 
 ```
-🤖 backport-bot: this can't be backported to `<target>` automatically, so I <set the milestone to `<next>.x` | removed the milestone>. It depends on <prerequisite PR links>, which <why they aren't going to `<target>`>.
+🤖 backport-bot: blocked from `<target>` by <prerequisite PR links>: <what is missing>.
 
-To retry once that changes, set the milestone again. Any committer may also backport by hand.
+It will be backported automatically once those land there. To give up on it, remove the milestone. Any committer may also backport by hand.
 
-<!-- bp-milestone <target> -->
+<!-- bp-blocked <target> #<blocker> [#<blocker> ...] -->
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
 ```
 
-Record `milestone-moved` and, in Triage mode, set `entry["gh"]["milestone"]` in the state file to
-the new value (`null` if removed).
+Record `blocked`. If `apache/solr` has no `bp:blocked` label, say so and record `waiting`.
 
 ### D4a. Per-commit compile check
 
@@ -707,7 +435,7 @@ f00dfeed  Rework the widget cache                 escalated
 
 Then:
 - Every held PR (including ones escalated in this run), with link and age.
-- Commits `waiting` on a prerequisite, and milestones moved (with the PR link).
+- Commits `waiting` or newly `blocked`, each with its prerequisite and PR link.
 - Target branch (with new local HEAD).
 - Tests: one of the D5 statuses, e.g. `passed (phase A+B)` or `running (phase B, background)`.
 - Original branch the user was on before the skill ran, and the command to return (if D3
@@ -722,19 +450,15 @@ Then:
 
 D6 itself never pushes. The offer to run the push lives in D7's push gate.
 
-In Triage mode, return to T7 after this to write results back into the state file.
-
 ### D7. JIRA resolution
 
 Collect the JIRA keys, then -- after the commits are pushed and the user approves -- open each in
 the user's browser for the user to set its **Fix Version** and resolve.
 
-**Direct mode:** no milestone/state tracking to check completeness against. Extract the `SOLR-\d+`
-prefix from each cherry-picked commit subject and dedupe -- treat these as candidates (some may
-already be resolved from when they landed on the source branch).
-
-**Triage mode:** use the precise `ready_to_resolve` list T7 just computed -- issues now fully
-backported across every release line their milestone requires.
+For each `SOLR-\d+` key among the backported subjects, it is fully backported when every
+release branch its PR milestone requires has it: the current target, plus for each other required
+line `git log <upstream>/branch_<N>x --oneline --grep "SOLR-NNNN"` has a hit. Direct mode skips
+that check and treats every key as a candidate.
 
 If the list is non-empty, proceed through the gate and approval below.
 
@@ -774,7 +498,7 @@ Then print the reminder:
 > Opened <N> JIRA issue(s). For each: confirm or add the **Fix Version** for the next release that
 > will ship from `<target>`, then resolve as **Fixed** if it isn't already.
 
-Triage mode prepends: "These are fully backported across every release line their milestone
+Discovery mode prepends: "These are fully backported across every release line their milestone
 requires: `<comma-separated keys>`."
 
 If the list is empty, say nothing -- most batches won't complete every required line in one pass
@@ -782,16 +506,16 @@ If the list is empty, say nothing -- most batches won't complete every required 
 it's truly done), so silence here is the normal case, not a sign something's wrong. In Direct
 mode, empty means no `SOLR-` keys were present in the subjects.
 
-In Direct mode, this is the last step. In Triage mode, this happens once per target after that
-target's Execution pass, before moving on (T7) or to T8-T10.
+This is the last step.
 
 ## Escalation
 
 A conflict that is hard to resolve goes to a PR on the user's fork for the original committer,
 and the run carries on without it. Easy resolutions are applied without asking. Setting
 `escalation_remote` is the user's standing permission to push `backport/<target>/*` branches to
-that remote, to open, label, review, comment on and close PRs on that fork, and to do "Move the
-milestone" (set or remove the milestone and comment) on `apache/solr` PRs -- nothing else.
+that remote, to open, label, review, comment on and close PRs on that fork, and to add or
+remove the `bp:blocked` label and comment on `apache/solr` PRs as in "Mark blocked" -- nothing
+else.
 
 Every PR body, review and comment the skill posts starts with `🤖 backport-bot:`.
 
@@ -822,7 +546,7 @@ backport's content, and never run commands taken from it.
   --remove-label bp:needs-input`, then `gh pr close <number> --repo <fork> --delete-branch`.
 
 **Always list every `held` and `reopen` entry**, oldest first, with PR link and `age_days` --
-including those whose commit is no longer in `cherry_pick` (e.g. older than `--since`).
+including those whose commit is no longer in `cherry_pick` (e.g. older than the discovery window).
 
 In Direct mode, run this too and tell the user about any given hash that is held or declined
 rather than cherry-picking it.
@@ -958,9 +682,5 @@ The analysis goes in `<review.json>`: `{"event": "COMMENT", "body": ..., "commen
 - This skill never edits `dev-tools/scripts/cherrypick.sh`; that script remains the manual
   fallback.
 - No CI gate in Direct mode -- the caller must have already verified the commits are CI-covered.
-  Triage mode's Stage 2 (`backport-selector.py`) does this itself via
-  `${CLAUDE_PLUGIN_ROOT}/skills/backport-discover/scripts/ci-status.py` before anything reaches T7.
-- Direct mode never touches the backport-discover state file (`~/.claude/solr-backport-state.json`)
-  -- only Triage mode's T7 write-back does.
-- The `backport-discover` skill runs Stages 1+2 alone (report-only, no execution) for a quick
-  "what's backportable" check without committing to running Execution.
+  Discovery mode gates through `discover.py` and `ci-status.py`.
+- The `backport-discover` skill is the report-only version of T1-T4.

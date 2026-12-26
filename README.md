@@ -11,7 +11,7 @@ Not affiliated with or endorsed by the Apache Software Foundation.
 | Skill | What it does |
 |-------|--------------|
 | `backport` | Cherry-pick commits from `main` to a release branch with LLM-assisted conflict resolution and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Give it commit hashes, or no args to triage-and-execute. |
-| `backport-discover` | Report-only backport triage: discover pending commits, refresh GitHub PR milestone metadata, and select what's safely backportable right now (CI-gated). No execution. |
+| `backport-discover` | Report-only: what `backport` would do now, and what's held or waiting. No execution. |
 | `solr-flaky-test` | Investigate a flaky/failing test end to end: stop if it's already reported or recently fixed (JIRA, PRs, commits); else analyze its CI history and point to repro docs. |
 | `solr-test-history-develocity` | Test-history data source: Jenkins build test reports and per-test outcomes via the Develocity API (~28 days, per-branch). |
 | `solr-test-history-fucit` | Test-history data source: fucit.org's Jenkins report aggregator (failure rates, newly-flaky tests, history back to 2017). |
@@ -60,30 +60,16 @@ any key in your own `~/.claude/solr-backport-config.json` (don't edit the shippe
 
 `backport` requires this setup. Set `escalation_remote` in `~/.claude/solr-backport-config.json` to the git remote of your fork,
 and create the labels `bp:needs-input`, `bp:approved`, `bp:declined` and `bp:merged` there.
-Setting it also lets the skill move a milestone and comment on an `apache/solr` PR when a
-prerequisite isn't going to the target. Hard merge conflicts become PRs on your fork for the original committer instead of questions
+Setting it also lets the skill label an `apache/solr` PR `bp:blocked` and comment on it when a
+prerequisite isn't on the target. A committer can do the same by hand with a "blocked by #N"
+comment. Hard merge conflicts become PRs on your fork for the original committer instead of questions
 to you. See `docs/backport-automation.md`.
 
-## Backport state file
+## Backport coordination
 
-`backport` and `backport-discover` track milestone resolutions and completion in a
-machine-local file at `~/.claude/solr-backport-state.json`, outside this repo. Initialize
-it once:
-
-```
-echo '{}' > ~/.claude/solr-backport-state.json
-```
-
-What's already backported is re-derived from git and PR milestones from GitHub on every run, so
-a fresh state file mostly just works. What lives *only* there are your decisions: milestones
-for commits that have no PR, permanent skips ("doesn't belong on this branch"), deferrals, and
-commits recorded as already ported under a different subject. A second machine starting from
-`{}` re-asks those. To carry them along, keep the file in a synced location and symlink it into
-`~/.claude/`.
-
-The file is per-user, not shared between committers, and triage mode proposes everyone's pending
-commits, not just yours. Coordinate so that one person drives backports to a given branch at a
-time; otherwise two people can cherry-pick the same commits before either pushes.
+`backport` stores nothing locally. It backports everyone's pending commits of the last 6 weeks,
+so one person should drive a given branch at a time; otherwise two people can cherry-pick the
+same commits before either pushes.
 
 ## License
 
