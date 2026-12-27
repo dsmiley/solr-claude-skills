@@ -62,7 +62,7 @@ The long-term aim is for the Apache project to own this, so any committer can ru
 - **Pending set:** commits on the source branch not on the target, within the pair's lookback window (default 6 weeks), minus declined ones. Older commits are out of scope, so history never has to be cleared or backfilled. Today's skill measures the window by commit date and applies it to every commit; the two guards in "No commit falls through the cracks" (downtime is not expiry, milestoned commits never expire) are not yet built.
 - **Should-backport signal:** PR milestone (commits with a PR), on the commit's PR. Commits without a PR are backported by hand (section 5.2).
 
-### Held state (on fork PRs)
+### Held state (on escalation PRs)
 
 Every escalated commit has a fork branch named `backport/<target>/<origin-PR#>-<short-hash>` and one PR titled `[#<origin-PR#>] <original subject>`. The PR-number prefix sorts the list and cross-references the origin. Discovery looks the object up by the hash suffix and never creates a second one. A closed PR counts as a decision only if it carries `bp:declined` or `bp:merged`; any other closed one is reopened with a comment, so a stray close can never act as a silent skip.
 
@@ -108,7 +108,7 @@ For each candidate:
 
 ### Missing prerequisite
 
-No fork PR: there would be nothing to show. The commit's PR keeps its milestone, gets the `bp:blocked` label and a `🤖 backport-bot:` comment naming the blockers (a committer may also add both by hand, "blocked by #N"). Discovery lists labeled PRs regardless of age and retries once every blocker is on the target. A prerequisite merely waiting on CI just waits, unlabeled.
+No escalation PR: there would be nothing to show. The commit's PR keeps its milestone, gets the `bp:blocked` label and a `🤖 backport-bot:` comment naming the blockers (a committer may also add both by hand, "blocked by #N"). Discovery lists labeled PRs regardless of age and retries once every blocker is on the target. A prerequisite merely waiting on CI just waits, unlabeled.
 
 ### Apply or escalate
 
@@ -147,7 +147,7 @@ Escalation PR (fork, base `branch_10x`) body:
 - `@`-mention of the original merger/pusher (from the PR's merger field; the commit author may not be a committer).
 - 🤖 disclosure. The commit carries `Generated-by`.
 
-**Origin PR comment.** On first escalation the bot posts one comment on the original `apache/solr` PR ("🤖 Backport to `branch_10x` needs input: <fork PR link>"), so everyone watching that PR sees the issue. It is edited in place as the state changes (approved, declined, merged), never re-posted. Not critical: if the credential cannot comment on apache, skip it. Commenting needs a PAT that can comment on public repos (classic `public_repo`); this is the only apache-facing credential and it cannot push.
+**Origin PR comment.** On first escalation the bot posts one comment on the original `apache/solr` PR ("🤖 Backport to `branch_10x` needs input: <escalation PR link>"), so everyone watching that PR sees the issue. It is edited in place as the state changes (approved, declined, merged), never re-posted. Not critical: if the credential cannot comment on apache, skip it. Commenting needs a PAT that can comment on public repos (classic `public_repo`); this is the only apache-facing credential and it cannot push.
 
 Committer options: approve, decline ("I'll do it myself"), defer, or push a fix commit to the bot branch (the fork grants write access to named committers, or they comment suggested changes for the bot to apply). If the bot force-pushes the branch because `main` moved, the diff change resets `bp:approved` to `bp:needs-input`, with a notice.
 
@@ -157,7 +157,7 @@ Age is measured from the commit's date on the source branch. Held commits are li
 
 1. Sync fork `branch_10x` from apache (a plain `git push` of the apache ref). Verify labels exist or abort.
 2. Derive the pending set (section 4).
-3. For each commit, find its fork PR by branch name and act by label:
+3. For each commit, find its escalation PR by branch name and act by label:
    - none: classify and cherry-pick (sections 5 and 6); create a PR only if escalating.
    - `needs-input`: nudge if overdue.
    - `approved`: set `ready` once CI is green.
@@ -241,7 +241,7 @@ Milestones are incremental. Each is useful on its own and moves one more piece o
 
 | Milestone | Scope | Done when |
 |---|---|---|
-| 1. Exception PRs for backportability | Conflicts classified hard (section 6) become fork escalation PRs, and the PRs and labels hold the state (section 4), replacing the state file. Easy cases follow the existing local flow, with tests run locally. | Escalation PRs read well and discovery is idempotent across repeated runs; then enable `@`-mentions |
+| 1. Exception PRs for backportability | Conflicts classified hard (section 6) become escalation PRs on the fork, and the PRs and labels hold the state (section 4), replacing the state file. Easy cases follow the existing local flow, with tests run locally. | Escalation PRs read well and discovery is idempotent across repeated runs; then enable `@`-mentions |
 | 2. Test failures create exception PRs | A commit implicated by a local test failure is dropped from the batch and escalated. Attribution uses the baseline rerun (same seed on the untouched branch) and bisect (section 7). Tests still run locally. | Flakes are told apart from real failures, and implicated commits are escalated correctly |
 | 3. Batch PR runs the tests in GHA | The batch PR in the fork runs the applicable workflows, plus a full-suite `workflow_dispatch` since the path filters skip suites. Replaces the local test run; bisect is driven through CI. | A green batch PR is trusted as the pusher's go signal |
 | Later (TBD) | Branch notes skill: seeding and then auto-proposed entries (see "Branch notes skill"); JIRA resolution automation (see "JIRA resolution"); the bot repo with on-demand and scheduled runs and shared notifications (section 3); auto-resolve of long-held low-risk commits; more branch pairs; Apache-owned staging repo; a bot-identity push to `apache/solr` (needs INFRA, outside this plan) | |

@@ -25,7 +25,7 @@ writes the data: these lists, oldest first, each entry being
                        Listed however old the commit is.
 An entry with "unblocked": true was labeled and its blockers have since landed.
 An entry with "reverts_target": true reverts a commit that is on the target.
-Also unlabel: PR numbers whose bp:blocked label is obsolete; fork_prs: with
+Also unlabel: PR numbers whose bp:blocked label is obsolete; escalation_prs: with
 --fork, the output of held_prs.py (cherry_pick leaves out the commits it lists);
 plus target, source (the branch cherry_pick shas are on) and ci_status.
 """
@@ -202,13 +202,13 @@ def find_target_hits(target_ref):
     return hits
 
 
-FORK_TITLES = {
-    "approved": "Approved fork PRs, to land now",
-    "changes": "Fork PRs with changes requested",
-    "held": "Fork PRs awaiting a decision",
-    "reopen": "Fork PRs closed without a decision",
-    "declined": "Declined fork PRs, to close",
-    "done": "Fork PRs already landed, to close",
+ESCALATION_TITLES = {
+    "approved": "Approved escalation PRs, to land now",
+    "changes": "Escalation PRs with changes requested",
+    "held": "Escalation PRs awaiting a decision",
+    "reopen": "Escalation PRs closed without a decision",
+    "declined": "Declined escalation PRs, to close",
+    "done": "Escalation PRs already landed, to close",
 }
 
 
@@ -243,13 +243,14 @@ def render(data, weeks):
         if entries:
             parts.extend([f"### {title}", table(entries, *extra)])
 
-    for bucket, title in FORK_TITLES.items():
+    for bucket, title in ESCALATION_TITLES.items():
         # a closed declined PR needs nothing more
-        prs = [p for p in data["fork_prs"].get(bucket, []) if bucket != "declined" or p["open"]]
+        prs = [p for p in data["escalation_prs"].get(bucket, []) if bucket != "declined" or p["open"]]
         if prs:
             prs.sort(key=lambda p: -p["age_days"])
             parts.extend([f"### {title}", "\n".join(
-                f"- [{p['branch']}]({p['url']}), {p['age_days']}d old" for p in prs)])
+                f"- [{'/'.join(p['url'].split('/')[3:5])} #{p['number']}]({p['url']}) "
+                f"(`{p['branch']}`), {p['age_days']}d old" for p in prs)])
     group("Dropped by the audit", data["dropped"],
           "Reason", lambda e: e["reason"].replace("|", "\\|"))
     group(f"Waiting for CI (passed up to {(data['ci_status']['high_water_mark'] or 'none')[:11]})",
@@ -300,10 +301,10 @@ def main():
         or bc.is_ancestor(sha, high_water_mark),
         datetime.now(timezone.utc), blocked)
 
-    fork_prs = held_prs.load(args.fork, target) if args.fork else {}
-    fork_shas = tuple(p["sha"] for prs in fork_prs.values() for p in prs)
+    escalation_prs = held_prs.load(args.fork, target) if args.fork else {}
+    escalation_shas = tuple(p["sha"] for prs in escalation_prs.values() for p in prs)
     keep, dropped = audit(
-        [e for e in result["cherry_pick"] if not e["sha"].startswith(fork_shas)],
+        [e for e in result["cherry_pick"] if not e["sha"].startswith(escalation_shas)],
         ported_subjects, ported_shas,
         log_records(f"--since={args.weeks + 2} weeks ago", bc.qualify(source)),
         find_target_hits(bc.qualify(target)))
@@ -311,7 +312,7 @@ def main():
         **result,
         "cherry_pick": keep,
         "dropped": dropped,
-        "fork_prs": fork_prs,
+        "escalation_prs": escalation_prs,
         "unlabel": unlabel,
         "target": target,
         "source": source,
