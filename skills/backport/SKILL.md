@@ -31,7 +31,7 @@ step below needs a setting.
 - `test_all_command` -- shell command that runs the whole test suite from the repo root (D5
   Phase B). Defaults to a local Gradle run; a user with a remote build machine/service points it
   there.
-- `browser_command` -- command that opens the URLs appended to it (D7), e.g. `open -a Firefox`.
+- `browser_command` -- command that opens the URLs appended to it (D8), e.g. `open -a Firefox`.
   `null` means the platform opener: `open` on macOS, `xdg-open` on Linux (one URL per
   invocation).
 - `escalation_remote` -- name of the git remote for the user's **fork** (never `<upstream>`),
@@ -437,21 +437,12 @@ Then:
   git push <upstream> <target>
   ```
 
-D6 itself never pushes. The offer to run the push lives in D7's push gate.
+D6 itself never pushes. The offer to run the push lives in D7.
 
-### D7. JIRA resolution
+### D7. Push, then close landed escalation PRs
 
-Collect the JIRA keys, then -- after the commits are pushed and the user approves -- open each in
-the user's browser for the user to set its **Fix Version** and resolve.
-
-For each `SOLR-\d+` key among the backported subjects, it is fully backported when every
-release branch its PR milestone requires has it: the current target, plus for each other required
-line `git log <upstream>/branch_<N>x --oneline --grep "SOLR-NNNN"` has a hit. Direct mode skips
-that check and treats every key as a candidate.
-
-If the list is non-empty, proceed through the gate and approval below.
-
-**Push gate -- JIRA resolution must not happen before the commits are on the remote.** Check:
+Run this whenever `<target>` has unpushed commits or an `escalation-pr` commit landed in this run.
+If phase B is still running, wait for its result first.
 
 ```bash
 git fetch <upstream> <target> -q
@@ -459,17 +450,32 @@ git rev-list --count <upstream>/<target>..<target>
 ```
 
 - **Non-zero** (commits not pushed): `AskUserQuestion` -- "<N> commit(s) not yet on
-  `<upstream>/<target>`. Push before JIRA resolution?" Options: `Push now` / `Already pushed -- re-check`
-  / `Skip JIRA`.
+  `<upstream>/<target>`. Push now?" Options: `Push now` / `Already pushed -- re-check` / `Not now`.
   - `Push now`: run `git push <upstream> <target>` (its Bash approval prompt is the user's
     confirmation). Then re-run the count -- zero continues; a push failure or still-non-zero is
-    reported and D7 stops (open nothing).
-  - `Already pushed -- re-check`: re-run `git fetch <upstream> <target> -q` + the count (covers a push
-    from another terminal). Same zero / non-zero handling.
-  - `Skip JIRA`: stop D7.
+    reported and the run stops.
+  - `Already pushed -- re-check`: re-run the fetch and the count (covers a push from another
+    terminal). Same zero / non-zero handling.
+  - `Not now`: stop. The next Discovery run closes any escalation PR that has landed by then.
 - **Zero** (pushed): continue.
 
-**Approval:** once the push gate passes, `AskUserQuestion` -- "Open <N> JIRA issue(s) in the
+Then, for each `escalation-pr` commit of this run that is on `<upstream>/<target>`, run the `done`
+commands in "Held commits" and report the PR as closed. Never do this before the push: `bp:merged`
+means the commit is on `<upstream>/<target>`.
+
+### D8. JIRA resolution
+
+Only once D7 found the commits pushed. Collect the JIRA keys, then, if the user approves, open each
+in the user's browser for the user to set its **Fix Version** and resolve.
+
+For each `SOLR-\d+` key among the backported subjects, it is fully backported when every
+release branch its PR milestone requires has it: the current target, plus for each other required
+line `git log <upstream>/branch_<N>x --oneline --grep "SOLR-NNNN"` has a hit. Direct mode skips
+that check and treats every key as a candidate.
+
+If the list is non-empty, ask for the approval below.
+
+**Approval:** `AskUserQuestion` -- "Open <N> JIRA issue(s) in the
 browser for Fix Version / resolution?" Options: `Open` / `Skip`. For more than 5 keys, list them in the
 question detail. This approval is always required; never open browser tabs without it.
 

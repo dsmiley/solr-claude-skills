@@ -223,7 +223,7 @@ A commit in none of these, or in two, fails the run.
 
 ### JIRA resolution
 
-The existing skill's step D7 stays as it is for now: after the push, the pusher opens each fully-backported `SOLR-NNNN` issue and sets the Fix Version and resolves it. The existing prompts keep driving this and need no change in milestones 1-3. Design notes for later:
+The existing skill's step D8 stays as it is for now: after the push, the pusher opens each fully-backported `SOLR-NNNN` issue and sets the Fix Version and resolves it. The existing prompts keep driving this and need no change in milestones 1-3. Design notes for later:
 
 - Completion is derived: the trailer is on apache `target` and the PR milestone is satisfied on every required line. JIRA (anonymous REST read) holds the "resolved or not" state, so no state file is needed.
 - The batch PR body may gain a "JIRA to resolve" section with links and the suggested Fix Version.
