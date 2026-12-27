@@ -13,7 +13,7 @@ from pathlib import Path
 REPO = "apache/solr"
 REPO_OWNER, REPO_NAME = REPO.split("/")
 TRAILER_RE = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")
-GH_GRAPHQL_BATCH_SIZE = 50
+GH_GRAPHQL_BATCH_SIZE = 100
 
 # Branch identifiers are bare (e.g. "branch_10x") everywhere outside this
 # module -- CLI args, JSON output -- since this tooling only
@@ -187,10 +187,11 @@ def parse_ts(iso):
 
 
 def ci_high_water_mark(source, skip, ignore_jobs=()):
+    """Run ci-status.py for source, which must have been fetched."""
     if skip:
         return None, []
     script = Path(__file__).resolve().parent / "ci-status.py"
-    cmd = ["python3", str(script), "--branch", qualify(source)]
+    cmd = ["python3", str(script), "--branch", qualify(source), "--no-fetch"]
     if ignore_jobs:
         cmd += ["--ignore-jobs", ",".join(ignore_jobs)]
     result = subprocess.run(cmd, capture_output=True, text=True)

@@ -254,6 +254,8 @@ def render(data, weeks):
           "Reason", lambda e: e["reason"].replace("|", "\\|"))
     group(f"Waiting for CI (passed up to {(data['ci_status']['high_water_mark'] or 'none')[:11]})",
           data["pending_ci"])
+    if data["source"] != "main" and data["cherry_pick"]:
+        parts.append(f"Docker Nightly results for {data['source']} aren't checked.")
     group("Needs branch_10x first", data["needs_10x_backport"])
     group("Blocked", data["blocked"],
           "Blocked by", lambda e: ", ".join(map(pr, e["blocked_by"])) or "not named")

@@ -69,8 +69,35 @@ def classify(prs, target, ported_shas, committers, now):
     return result
 
 
+def fetch_reviews(repo, prs):
+    """Add author, reviews and commits to each PR, in one query."""
+    owner, name = repo.split("/")
+    fields = "\n".join(
+        f"p{pr['number']}: pullRequest(number: {pr['number']}) {{ author {{ login }} "
+        "reviews(last: 100) { nodes { author { login } state submittedAt } } "
+        "commits(last: 100) { nodes { commit { committedDate } } } }" for pr in prs)
+    query = f'query {{ repository(owner: "{owner}", name: "{name}") {{\n{fields}\n}} }}'
+    found = json.loads(subprocess.run(
+        ["gh", "api", "graphql", "-f", f"query={query}"],
+        check=True, capture_output=True, text=True).stdout)["data"]["repository"]
+    for pr in prs:
+        data = found[f"p{pr['number']}"]
+        pr["author"] = data["author"]
+        # a deleted account has no author
+        pr["reviews"] = [r for r in data["reviews"]["nodes"] if r["author"]]
+        pr["commits"] = [node["commit"] for node in data["commits"]["nodes"]]
+
+
+def needs_reviews(pr, target):
+    """Whether no label settles this PR for target."""
+    labels = {label["name"] for label in pr["labels"]}
+    return (pr["headRefName"].startswith(f"backport/{target}/")
+            and not labels & {"bp:declined", "bp:merged"}
+            and not (pr["state"] == "OPEN" and "bp:approved" in labels))
+
+
 def load(repo, target):
-    bc.git("fetch", bc.upstream_remote(), target)
+    """The classified escalation PRs. The target must have been fetched."""
     ported = bc.TRAILER_RE.findall(bc.git(
         "log", bc.qualify(target), "--since=6 months ago",
         "--grep=cherry picked from commit", "--format=%B"))
@@ -78,18 +105,13 @@ def load(repo, target):
         ["gh", "pr", "list", "--repo", repo, "--state", "all", "--limit", "500",
          "--json", "number,state,headRefName,labels,url,createdAt"],
         check=True, capture_output=True, text=True).stdout)
-    committers = subprocess.run(
-        ["gh", "api", f"{COMMITTER_TEAM}/members", "--paginate", "-q", ".[].login"],
-        check=True, capture_output=True, text=True).stdout.split()
-    # reviews and commits are fetched per PR: too large to request for the whole list
-    for pr in prs:
-        labels = {label["name"] for label in pr["labels"]}
-        if (pr["headRefName"].startswith(f"backport/{target}/")
-                and not labels & {"bp:declined", "bp:merged"}):
-            pr.update(json.loads(subprocess.run(
-                ["gh", "pr", "view", str(pr["number"]), "--repo", repo,
-                 "--json", "author,reviews,commits"],
-                check=True, capture_output=True, text=True).stdout))
+    unsettled = [pr for pr in prs if needs_reviews(pr, target)]
+    committers = []
+    if unsettled:
+        fetch_reviews(repo, unsettled)
+        committers = subprocess.run(
+            ["gh", "api", f"{COMMITTER_TEAM}/members?per_page=100", "--paginate", "-q", ".[].login"],
+            check=True, capture_output=True, text=True).stdout.split()
     return classify(prs, target, ported, committers, datetime.now(timezone.utc))
 
 
@@ -98,7 +120,9 @@ def main():
     parser.add_argument("--repo", required=True, help="fork slug, owner/name")
     parser.add_argument("--target", required=True)
     args = parser.parse_args()
-    print(json.dumps(load(args.repo, bc.debase(args.target)), indent=2))
+    target = bc.debase(args.target)
+    bc.git("fetch", bc.upstream_remote(), target)
+    print(json.dumps(load(args.repo, target), indent=2))
 
 
 if __name__ == "__main__":

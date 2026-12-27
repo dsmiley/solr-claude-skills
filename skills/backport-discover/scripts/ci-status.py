@@ -2,7 +2,8 @@
 """
 Report the CI "high-water-mark" for a Solr branch: the newest commit that has
 been verified green across all of Lint, Test, TestIntegration (and Smoketest,
-on release branches), plus the Docker Nightly GitHub Actions workflow.
+on release branches), plus, on main, the Docker Nightly GitHub Actions workflow
+(GitHub records its runs under main whichever branch they build).
 
 For each job, the "frontier" is the sha of its most recent SUCCESS build,
 walking back past any later failures/pending builds (a green build still
@@ -15,7 +16,7 @@ high_water_mark sha (null if it couldn't be determined for any job). Jobs named
 in --ignore-jobs are reported (ignored: true) but don't hold the mark back.
 
 Remotes referenced by --branch (e.g. the "apache" in "apache/main") are
-fetched automatically.
+fetched automatically, unless --no-fetch is given.
 """
 
 import argparse
@@ -185,9 +186,11 @@ def main():
         "from the high-water-mark, e.g. while one is known-broken for unrelated reasons. "
         "Ignored jobs are still reported, marked ignored.",
     )
+    parser.add_argument("--no-fetch", action="store_true", help="--branch is already fetched")
     args = parser.parse_args()
 
-    fetch_remote_if_needed(args.branch)
+    if not args.no_fetch:
+        fetch_remote_if_needed(args.branch)
     bare_branch = args.branch.rsplit("/", 1)[-1]
     suffix = jenkins_suffix(bare_branch)
 
@@ -196,7 +199,8 @@ def main():
         job_bases.append(SMOKETEST_BASE)
 
     jobs = [jenkins_job_status(f"{base}-{suffix}") for base in job_bases]
-    jobs.append(docker_nightly_status(bare_branch))
+    if bare_branch == "main":
+        jobs.append(docker_nightly_status(bare_branch))
 
     ignored = {n for n in args.ignore_jobs.split(",") if n}
     for j in jobs:
