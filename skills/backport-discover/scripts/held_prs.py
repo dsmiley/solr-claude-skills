@@ -69,19 +69,13 @@ def classify(prs, target, ported_shas, committers, now):
     return result
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--repo", required=True, help="fork slug, owner/name")
-    parser.add_argument("--target", required=True)
-    args = parser.parse_args()
-
-    target = bc.debase(args.target)
+def load(repo, target):
     bc.git("fetch", bc.upstream_remote(), target)
     ported = bc.TRAILER_RE.findall(bc.git(
         "log", bc.qualify(target), "--since=6 months ago",
         "--grep=cherry picked from commit", "--format=%B"))
     prs = json.loads(subprocess.run(
-        ["gh", "pr", "list", "--repo", args.repo, "--state", "all", "--limit", "500",
+        ["gh", "pr", "list", "--repo", repo, "--state", "all", "--limit", "500",
          "--json", "number,state,headRefName,labels,url,createdAt"],
         check=True, capture_output=True, text=True).stdout)
     committers = subprocess.run(
@@ -93,10 +87,18 @@ def main():
         if (pr["headRefName"].startswith(f"backport/{target}/")
                 and not labels & {"bp:declined", "bp:merged"}):
             pr.update(json.loads(subprocess.run(
-                ["gh", "pr", "view", str(pr["number"]), "--repo", args.repo,
+                ["gh", "pr", "view", str(pr["number"]), "--repo", repo,
                  "--json", "author,reviews,commits"],
                 check=True, capture_output=True, text=True).stdout))
-    print(json.dumps(classify(prs, target, ported, committers, datetime.now(timezone.utc)), indent=2))
+    return classify(prs, target, ported, committers, datetime.now(timezone.utc))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True, help="fork slug, owner/name")
+    parser.add_argument("--target", required=True)
+    args = parser.parse_args()
+    print(json.dumps(load(args.repo, bc.debase(args.target)), indent=2))
 
 
 if __name__ == "__main__":

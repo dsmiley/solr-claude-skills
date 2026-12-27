@@ -56,5 +56,32 @@ class BlockedTest(unittest.TestCase):
              [(e["sha"], e["unblocked"]) for e in result["cherry_pick"]]))
 
 
+class AuditTest(unittest.TestCase):
+    def test_reasons(self):
+        def entry(sha, subject):
+            return {"sha": sha, "subject": subject, "pr_number": 1}
+        trailer = f"(cherry picked from commit {'a' * 40})"
+        hits = {
+            "1111111": [("t1", "retitled", "")],
+            "2222222": [("t2", "another part of the issue", trailer)],
+        }
+        candidates = [
+            entry("1111111", "landed differently"), entry("2222222", "second part"),
+            entry("3333333", "was reverted"), entry("4444444", 'Revert "was reverted"'),
+            entry("5555555", 'Revert "on target" (#2)'), entry("6666666", "reverted by sha"),
+        ]
+        source_log = [("4444444", 'Revert "was reverted"', ""),
+                      ("7777777", "undo", "This reverts commit 6666666.")]
+        keep, dropped = discover.audit(
+            candidates, {"on target"}, set(), source_log, lambda e: hits.get(e["sha"], []))
+        self.assertEqual(
+            (["2222222", "5555555"],
+             {"1111111": "maybe on the target already: t1 retitled",
+              "3333333": "reverted on the source branch by 4444444",
+              "4444444": "reverts a commit that isn't on the target",
+              "6666666": "reverted on the source branch by 7777777"}),
+            ([e["sha"] for e in keep], {e["sha"]: e["reason"] for e in dropped}))
+
+
 if __name__ == "__main__":
     unittest.main()
