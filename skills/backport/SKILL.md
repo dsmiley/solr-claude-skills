@@ -1,8 +1,8 @@
 ---
 name: backport
-description: Backport commits from a source branch (default main) to a release branch, with LLM-assisted merge-conflict resolution (commits needing judgement go to PRs on your fork for a committer to review) and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Two modes -- give it explicit commit hashes to cherry-pick exactly those (no CI check, caller's responsibility); give it no args to discover what is pending and CI-safe, announce it, and backport all of it without asking. Examples - "/backport deadbeef", "/backport deadbeef cafebabe", "/backport --from branch_10x abcd1234", "/backport".
+description: Backport commits from a source branch (default main) to a release branch, with LLM-assisted merge-conflict resolution (commits needing judgement go to PRs on your fork for a committer to review) and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Two modes -- give it explicit commit hashes to cherry-pick exactly those (no CI check, caller's responsibility); give it no args to discover what is pending and CI-safe, announce it, and backport all of it without asking. Examples - "/backport deadbeef", "/backport deadbeef cafebabe", "/backport --from branch_12x abcd1234", "/backport".
 user_invocable: true
-argument-hint: "[--from <source-branch>] <commit-hash> [<commit-hash> ...]  |  [--ignore-ci-jobs <names>]"
+argument-hint: "[--from <source-branch>] <commit-hash> [<commit-hash> ...]  |  [<target-branch>] [--ignore-ci-jobs <names>]"
 ---
 
 # backport
@@ -14,13 +14,15 @@ configurable test runner.
 Repo root is assumed to be the current working directory and to be the Solr checkout.
 
 `<upstream>` in the git commands below is the name of the git remote pointing at `apache/solr`
-(commonly `apache`, `origin` or `upstream`). Resolve it once at the start of the run:
+(commonly `apache`, `origin` or `upstream`). A **release line** is one of its `branch_<N>x`
+branches. Resolve both once at the start of the run:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/skills/backport-discover/scripts/backport_common.py
 ```
 
-It prints the remote's name, or fails if no remote points there -- stop and tell the user.
+It prints the remote's name, then the release lines, newest first. It fails if no remote points
+there -- stop and tell the user.
 
 ## Configuration
 
@@ -59,10 +61,10 @@ milestones and escalation PRs.
 
 ### T1. Target branch
 
-From `git branch --show-current`: `branch_9x` -> `branch_9x`; `main` or `branch_10x` ->
-`branch_10x`; anything else -> `AskUserQuestion` (header "Target branch", `branch_10x` /
-`branch_9x` / "Other"). One target per run. Targets are bare names; qualify with `<upstream>/`
-only in git commands.
+The release line given as an argument, if any. Otherwise from `git branch --show-current`: a release
+line -> that one; `main` -> the newest release line; anything else -> `AskUserQuestion` (header
+"Target branch", the release lines, newest first). One target per run. Targets are bare names;
+qualify with `<upstream>/` only in git commands.
 
 ### T2. Discover
 
@@ -72,8 +74,9 @@ python3 ${CLAUDE_PLUGIN_ROOT}/skills/backport-discover/scripts/discover.py --tar
 ```
 
 It writes the data to the JSON file; `<fork>` is defined under "Escalation". `cherry_pick` already
-leaves out what the escalation PRs hold and what was reverted. `--ignore-ci-jobs` is for a
-known-broken unrelated job, only when the user asks; say so in the report.
+leaves out what the escalation PRs hold and what was reverted. A CI job without any result holds
+every commit back; the plan names it. `--ignore-ci-jobs` is for a missing or known-broken unrelated
+job, only when the user asks; say so in the report.
 
 ### T3. Check the suspects
 
@@ -124,11 +127,7 @@ target), check out the target and run Execution from D4b, so that they get check
 
 ### D2. Determine target branch
 
-Infer from the current branch recorded in D1:
-- `main` or `branch_10x` -> target is `branch_10x`, no prompt.
-- `branch_9x` -> target is `branch_9x`, no prompt.
-- anything else -> `AskUserQuestion` with options: `branch_10x` (default/first), `branch_9x`,
-  plus "Other" so the user can type any branch name. Header: "Target branch".
+As in T1, from the current branch recorded in D1. Here the user may also type any other branch.
 
 (Skipped in Discovery mode -- the target is already known.) Before changing anything, print each
 given commit's hash, first line and milestone, as in T4; then proceed.
@@ -280,7 +279,7 @@ merge does not: a commit whose diff applies without conflict markers, but refere
 doesn't exist on the target branch (e.g. a Lucene method/constant added after the target branch's
 pinned Lucene version, or any other cross-branch API drift). Because the merge itself is clean,
 nothing in D4 surfaces this -- only actually compiling does. This is most likely across branches
-with real architectural/dependency differences (e.g. `main` -> `branch_9x`), less likely between
+with real architectural/dependency differences (e.g. `main` to a line two majors older), less likely between
 adjacent, closely-tracked branches.
 
 On failure in the commit just picked:
@@ -399,8 +398,8 @@ job runs) are a separate Gradle task, `./gradlew integrationTests` (an alias for
 `./gradlew -p solr/packaging catsTests`; ~15 min locally). Run it when the backported commits touch
 the CLI, `bin/solr` scripts, or packaging, or when asked; it isn't part of `test`. To run one
 suite: `./gradlew -p solr/packaging catsTests --tests "*ZkTest"`. Abbreviations like `itest` aren't
-valid Gradle task names. `branch_9x` still runs the older BATS suite under `integrationTests` (no
-`catsTests` there); `integrationTests` is the task name that works on every branch.
+valid Gradle task names. A branch without `catsTests` runs the older BATS suite under
+`integrationTests`, the task name that works on every branch.
 
 On test failures: **triage before treating anything as a regression.** Check each failing test
 against fleet history (solr-test-history-fucit skill for fucit.org rates; solr-test-history-develocity skill
@@ -501,8 +500,7 @@ Discovery mode prepends: "These are fully backported across every release line t
 requires: `<comma-separated keys>`."
 
 If the list is empty, say nothing -- most batches won't complete every required line in one pass
-(a 9.x milestone commit backported only to `branch_10x` this run still needs `branch_9x` before
-it's truly done), so silence here is the normal case, not a sign something's wrong. In Direct
+(a commit whose milestone is an older line's still needs that line before it's truly done), so silence here is the normal case, not a sign something's wrong. In Direct
 mode, empty means no `SOLR-` keys were present in the subjects.
 
 This is the last step.

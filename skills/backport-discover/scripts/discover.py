@@ -8,8 +8,9 @@ neither its subject nor a "cherry picked from" trailer naming it. The user's loc
 target branch counts too, so that picks not pushed yet aren't repeated. A milestone
 N.x on its PR means branch_Nx and every later line need the commit.
 
-branch_9x is cherry-picked from branch_10x's copy, which may already carry
-adaptations, and is gated on branch_10x's CI.
+The newest release line is cherry-picked from main. An older one is picked from
+the next newer line's copy, which may already carry adaptations, and is gated on
+that line's CI.
 
 Output (stdout): the plan as Markdown, ready to show the user. But if there are
 suspects, prints those instead: compare each with its matches, then get the plan
@@ -24,7 +25,7 @@ with --resolve FILE --pick <shas that are different changes>.
   reverted           : reverted on the source branch by "by", or itself the revert
                        of a commit the target doesn't have ("reverts", its subject)
   pending_ci         : same, but newer than the CI high-water-mark
-  needs_10x_backport : branch_9x only: not on branch_10x yet
+  needs_source       : not on the source branch yet, when that isn't main
   undecided          : the PR has no N.x milestone
   manual             : no PR, so its committer backports it by hand
   errored            : GitHub lookup failed
@@ -51,8 +52,7 @@ from datetime import datetime, timezone
 import backport_common as bc
 import held_prs
 
-CHERRY_PICK_SOURCE_OVERRIDE = {"branch_9x": "branch_10x"}
-BUCKETS = ("cherry_pick", "pending_ci", "needs_10x_backport", "undecided", "manual", "errored",
+BUCKETS = ("cherry_pick", "pending_ci", "needs_source", "undecided", "manual", "errored",
            "blocked")
 REVERT_RE = re.compile(r'^Revert "(.*)"')
 PR_SUFFIX_RE = re.compile(r"\(#(\d+)\)\s*$")
@@ -118,7 +118,7 @@ def classify(commits, gh_info, ported_subjects, ported_shas, target_number,
             entry["blocked_by"] = blocked[sha] or []
             bucket = "blocked"
         elif chain_shas is not None and subject not in chain_shas:
-            bucket = "needs_10x_backport"
+            bucket = "needs_source"
         else:
             if chain_shas is not None:
                 entry["main_sha"], entry["sha"] = sha, chain_shas[subject]
@@ -354,10 +354,13 @@ def render(data, now_title="Backporting now"):
     group("Blocked by another PR", data["blocked"],
           "Blocked by", lambda e: ", ".join(map(pr_link, e["blocked_by"])) or "not named",
           countdown=False)
-    group("Needs branch_10x first", data["needs_10x_backport"])
+    group(f"Needs {source} first", data["needs_source"])
     passed = data["ci_status"]["high_water_mark"]
+    missing = [f"`{j['name']}` ({j['error']})" for j in data["ci_status"]["jobs"]
+               if j.get("error") and not j["ignored"]]
     group(f"Next run: CI hasn't passed on {source} yet", data["pending_ci"],
-          note=f"CI has passed up to {sha_link(passed)}." if passed else None)
+          note=f"CI has passed up to {sha_link(passed)}." if passed
+          else f"**No CI result from {', '.join(missing) or 'any job'}**, so all of these wait.")
     bullets(f"Already on {target}{last_days}", [
         f"{ref(e)} landed as {', '.join(map(ref, e['matches']))}: {linkify(e['subject'])}"
         for e in recent(data["already_on_target"])])
@@ -388,9 +391,9 @@ def save(data, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", default="branch_10x")
+    parser.add_argument("--target", help="release line, e.g. branch_12x; default: the newest")
     parser.add_argument("--weeks", type=int, default=6, help="lookback window")
-    parser.add_argument("--skip-ci-filter", action="store_true")
+    parser.add_argument("--skip-ci-filter", action="store_true", help="treat every commit as passed")
     parser.add_argument("--ignore-ci-jobs", default="", help="comma-separated, see ci-status.py")
     parser.add_argument("--fork", help="owner/name of the fork holding escalation PRs")
     parser.add_argument("--json", metavar="FILE",
@@ -413,10 +416,13 @@ def main():
     if not args.json:
         parser.error("--json is required")
 
-    target = bc.debase(args.target)
-    chain = CHERRY_PICK_SOURCE_OVERRIDE.get(target)
-    source = chain or "main"
-    bc.fetch_remotes([bc.qualify(b) for b in ["main", target, source]])
+    bc.git("fetch", bc.upstream_remote())
+    lines = bc.release_lines()
+    target = bc.debase(args.target) if args.target else lines[0]
+    if target not in lines:
+        parser.error(f"--target must be one of: {', '.join(lines)}")
+    source = bc.pick_source(target, lines)
+    chain = source if source != "main" else None
 
     commits = bc.source_commits(bc.qualify("main"), f"{args.weeks} weeks ago")
     ported_subjects = bc.branch_subjects(bc.qualify(target))
@@ -439,8 +445,8 @@ def main():
     result = classify(
         commits, gh_info, ported_subjects, ported_shas, bc.parse_branch_number(target),
         bc.branch_subject_shas(bc.qualify(chain)) if chain else None,
-        lambda sha: high_water_mark is None or sha == high_water_mark
-        or bc.is_ancestor(sha, high_water_mark),
+        lambda sha: args.skip_ci_filter or high_water_mark is not None and (
+            sha == high_water_mark or bc.is_ancestor(sha, high_water_mark)),
         now, blocked)
 
     escalation_prs = held_prs.load(args.fork, target) if args.fork else {}

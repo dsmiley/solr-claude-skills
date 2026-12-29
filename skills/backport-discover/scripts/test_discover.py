@@ -1,6 +1,8 @@
+import importlib
 import unittest
 from datetime import datetime, timezone
 
+import backport_common
 import discover
 
 
@@ -10,6 +12,22 @@ def commit(sha):
 
 def info(milestone, pr_number=1):
     return {"pr_number": pr_number, "milestone": milestone}
+
+
+class ReleaseLinesTest(unittest.TestCase):
+    def test_pick_source(self):
+        lines = ["branch_12x", "branch_11x", "branch_9x"]
+        self.assertEqual(["main", "branch_12x", "branch_11x"],
+                         [backport_common.pick_source(line, lines) for line in lines])
+
+
+class CiStatusTest(unittest.TestCase):
+    def test_missing_job_leaves_no_mark(self):
+        def jobs(ignored):
+            return [{"frontier_sha": "a", "ignored": False}, {"error": "404", "ignored": ignored}]
+        oldest_frontier = importlib.import_module("ci-status").oldest_frontier
+        self.assertEqual([None, "a", None], [
+            oldest_frontier(jobs(False)), oldest_frontier(jobs(True)), oldest_frontier([])])
 
 
 class ClassifyTest(unittest.TestCase):
@@ -24,7 +42,7 @@ class ClassifyTest(unittest.TestCase):
             commits, gh_info, {"subject by-subject"}, {"by-trailer"}, 10, None,
             lambda sha: sha != "red", datetime(2026, 12, 8, tzinfo=timezone.utc))
         self.assertEqual(
-            {"cherry_pick": ["pick", "older-line"], "pending_ci": ["red"], "needs_10x_backport": [],
+            {"cherry_pick": ["pick", "older-line"], "pending_ci": ["red"], "needs_source": [],
              "undecided": ["bare"], "manual": ["direct"], "errored": ["lost"], "blocked": []},
             {bucket: [e["sha"] for e in entries] for bucket, entries in result.items()})
 
@@ -98,10 +116,13 @@ class RenderTest(unittest.TestCase):
                     "settled_days": 7, **more}
         data = {
             "target": "branch_10x", "source": "main", "weeks": 6, "escalation_prs": {},
-            "ci_status": {"high_water_mark": None},
+            "ci_status": {"high_water_mark": None, "jobs": [
+                {"name": "Solr-Test-10.x", "error": "HTTP Error 404: Not Found", "ignored": False},
+                {"name": "broken", "error": "ignored anyway", "ignored": True}]},
             **{bucket: [] for bucket in (*discover.BUCKETS, "already_on_target")},
             "unpushed": [{"sha": "7" * 8, "subject": "picked (#12)", "source_sha": "8" * 8},
                          {"sha": "9" * 8, "subject": "local fix", "source_sha": None}],
+            "pending_ci": [full("5", "new (#11)", 11, age_days=0)],
             "blocked": [full("b", "waits (#2)", 2, blocked_by=[3])],
             "undecided": [full("a", "where to (#10)", 10, milestone=None)],
             "manual": [full("c", "direct", None), full("0", "old direct", None, settled_days=8)],
@@ -134,6 +155,14 @@ class RenderTest(unittest.TestCase):
 | Hash | Commit | Milestone | Age | Blocked by |
 |---|---|---|---|---|
 | {sha("b" * 8)} | waits ({pr(2)}) | 10.x | 40d | {pr(3)} |
+
+### Next run: CI hasn't passed on main yet
+
+**No CI result from `Solr-Test-10.x` (HTTP Error 404: Not Found)**, so all of these wait.
+
+| Hash | Commit | Milestone | Age |
+|---|---|---|---|
+| {sha("5" * 8)} | new ({pr(11)}) | 10.x | 0d |
 
 ### Already on branch_10x (last 7 days)
 

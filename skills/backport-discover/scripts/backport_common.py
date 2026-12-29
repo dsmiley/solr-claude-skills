@@ -1,6 +1,6 @@
 """
 Git and GitHub helpers shared by discover.py and held_prs.py. Run directly, it
-prints the name of the upstream remote.
+fetches upstream, then prints the name of its remote and its release lines.
 """
 
 import json
@@ -15,7 +15,7 @@ REPO_OWNER, REPO_NAME = REPO.split("/")
 TRAILER_RE = re.compile(r"\(cherry picked from commit ([0-9a-f]{40})\)")
 GH_GRAPHQL_BATCH_SIZE = 100
 
-# Branch identifiers are bare (e.g. "branch_10x") everywhere outside this
+# Branch identifiers are bare (e.g. "branch_Nx") everywhere outside this
 # module -- CLI args, JSON output -- since this tooling only
 # ever targets upstream. qualify()/debase() are the only place the upstream
 # remote's name is applied, at the boundary to actual git plumbing (fetch, log,
@@ -70,12 +70,6 @@ def git(*args):
     return result.stdout
 
 
-def fetch_remotes(refs):
-    remotes = {ref.split("/", 1)[0] for ref in refs if "/" in ref}
-    for remote in sorted(remotes):
-        git("fetch", remote)
-
-
 def is_ancestor(older, newer):
     result = subprocess.run(
         ["git", "merge-base", "--is-ancestor", older, newer], capture_output=True
@@ -95,7 +89,7 @@ def branch_subjects(branch):
 def branch_subject_shas(branch):
     """subject -> sha for every commit on branch. Like branch_subjects(), but
     keeps the sha so a caller can cherry-pick the branch's own copy of a
-    commit (e.g. branch_10x's already-adapted version) instead of assuming
+    commit (which may already be adapted) instead of assuming
     the original source-branch sha applies unchanged."""
     result = {}
     # Split on a literal "\t"/"\n" per branch_subjects()'s reasoning above.
@@ -133,7 +127,7 @@ def source_commits(source, since):
 
 
 def parse_branch_number(branch):
-    """Numeric line for a single release branch, e.g. branch_10x -> 10."""
+    """Numeric line for a single release branch, e.g. branch_12x -> 12."""
     m = re.match(r"^(?:.*/)?branch_(\d+)x$", branch)
     if not m:
         print(f"Cannot parse branch number from '{branch}' (expected branch_Nx, optionally remote-prefixed)", file=sys.stderr)
@@ -141,8 +135,23 @@ def parse_branch_number(branch):
     return int(m.group(1))
 
 
+def release_lines():
+    """The branch_<N>x branches of upstream as last fetched, newest first."""
+    refs = git("for-each-ref", "--format=%(refname:lstrip=3)",
+               f"refs/remotes/{upstream_remote()}/branch_*x").split()
+    return sorted((ref for ref in refs if re.fullmatch(r"branch_\d+x", ref)),
+                  key=parse_branch_number, reverse=True)
+
+
+def pick_source(target, lines):
+    """The branch that target's backports are picked from: the next newer release
+    line, or main for the newest."""
+    newer = [line for line in lines if parse_branch_number(line) > parse_branch_number(target)]
+    return min(newer, key=parse_branch_number, default="main")
+
+
 def milestone_number(milestone_title):
-    """Parse a milestone title like '10.x' -> 10. Returns None if absent/malformed."""
+    """Parse a milestone title like '12.x' -> 12. Returns None if absent/malformed."""
     if not milestone_title:
         return None
     m = re.match(r"^(\d+)\.x$", milestone_title.strip())
@@ -187,7 +196,8 @@ def parse_ts(iso):
 
 
 def ci_high_water_mark(source, skip, ignore_jobs=()):
-    """Run ci-status.py for source, which must have been fetched."""
+    """(sha, jobs) from ci-status.py for source, which must have been fetched. No sha
+    means that nothing is known to have passed."""
     if skip:
         return None, []
     script = Path(__file__).resolve().parent / "ci-status.py"
@@ -196,11 +206,13 @@ def ci_high_water_mark(source, skip, ignore_jobs=()):
         cmd += ["--ignore-jobs", ",".join(ignore_jobs)]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        print(f"Warning: ci-status.py failed, not filtering by CI coverage:\n{result.stderr.strip()}", file=sys.stderr)
+        print(f"Warning: ci-status.py failed, holding everything back:\n{result.stderr.strip()}", file=sys.stderr)
         return None, []
     data = json.loads(result.stdout)
     return data.get("high_water_mark"), data.get("jobs", [])
 
 
 if __name__ == "__main__":
+    git("fetch", upstream_remote())
     print(upstream_remote())
+    print(*release_lines())

@@ -12,7 +12,7 @@ high-water-mark is the oldest of the per-job frontiers, since a commit is only
 fully verified once every job has passed at or after it.
 
 Output (stdout): JSON with per-job frontier/latest-build info and the overall
-high_water_mark sha (null if it couldn't be determined for any job). Jobs named
+high_water_mark sha (null if any job has no frontier, e.g. it doesn't exist). Jobs named
 in --ignore-jobs are reported (ignored: true) but don't hold the mark back.
 
 Remotes referenced by --branch (e.g. the "apache" in "apache/main") are
@@ -20,6 +20,7 @@ fetched automatically, unless --no-fetch is given.
 """
 
 import argparse
+import functools
 import json
 import re
 import subprocess
@@ -176,6 +177,11 @@ def pick_older(a, b):
     return a
 
 
+def oldest_frontier(jobs):
+    frontiers = [j.get("frontier_sha") for j in jobs if not j["ignored"]]
+    return functools.reduce(pick_older, frontiers) if frontiers and all(frontiers) else None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--branch", required=True, help="Remote-qualified branch, e.g. apache/main")
@@ -206,13 +212,7 @@ def main():
     for j in jobs:
         j["ignored"] = j["name"] in ignored
 
-    frontiers = [j["frontier_sha"] for j in jobs if j.get("frontier_sha") and not j["ignored"]]
-    high_water_mark = None
-    if frontiers:
-        high_water_mark = frontiers[0]
-        for f in frontiers[1:]:
-            high_water_mark = pick_older(high_water_mark, f)
-
+    high_water_mark = oldest_frontier(jobs)
     result = {"branch": args.branch, "jobs": jobs, "high_water_mark": high_water_mark}
 
     if args.check_sha:
