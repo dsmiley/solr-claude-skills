@@ -33,6 +33,8 @@ with --resolve FILE --pick <shas that are different changes>.
                        Listed however old the commit is.
 An entry with "unblocked": true was labeled and its blockers have since landed.
 An entry with "reverts_target": true reverts a commit that is on the target.
+Entries of manual, already_on_target and reverted have settled_days, the days since
+the newest commit involved. The plan shows only those of the last SETTLED_SHOWN_DAYS.
 Also unpushed: [{sha, subject, source_sha}], the commits only on the local target,
 oldest first; source_sha is what it was picked from, or null.
 Also unlabel: PR numbers whose bp:blocked label is obsolete; escalation_prs: with
@@ -55,6 +57,7 @@ BUCKETS = ("cherry_pick", "pending_ci", "needs_10x_backport", "undecided", "manu
 REVERT_RE = re.compile(r'^Revert "(.*)"')
 PR_SUFFIX_RE = re.compile(r"\(#(\d+)\)\s*$")
 REVERTED_SHA_RE = re.compile(r"This reverts commit ([0-9a-f]{7,40})")
+SETTLED_SHOWN_DAYS = 7
 BLOCKED_LABEL = "bp:blocked"
 MARKER_RE = re.compile(r"<!-- bp-blocked (\S+)((?: #\d+)+) -->")
 # a committer's hand-written "blocked by #1, #2", applying to every target
@@ -247,6 +250,13 @@ def unpushed_commits(target, upstream_subjects):
             if subject not in upstream_subjects]
 
 
+def add_settled_days(entries, now):
+    for entry in entries:
+        shas = [entry["sha"], *(c["sha"] for c in [*entry.get("matches", []), entry.get("by")] if c)]
+        dates = bc.git("show", "-s", "--format=%cI", *shas).split()
+        entry["settled_days"] = (now - max(map(bc.parse_ts, dates))).days
+
+
 def find_target_hits(target_ref):
     def hits(entry):
         greps = [f"#{entry['pr_number']}([^0-9]|$)"]
@@ -320,6 +330,9 @@ def render(data, now_title="Backporting now"):
                          + (f" {value(e)} |" if column else ""))
         parts.extend([f"### {title}", *([note] if note else []), "\n".join(lines)])
 
+    def recent(entries):
+        return [e for e in entries if e["settled_days"] <= SETTLED_SHOWN_DAYS]
+
     def bullets(title, lines):
         if lines:
             parts.extend([f"### {title}", "\n".join(f"- {line}" for line in lines)])
@@ -333,7 +346,8 @@ def render(data, now_title="Backporting now"):
 
     group("Needs a milestone", data["undecided"],
           note=f"[All such PRs]({URL}/pulls?q=is:pr+is:merged+base:main+no:milestone)")
-    group("No PR: not handled by this skill", data["manual"])
+    last_days = f" (last {SETTLED_SHOWN_DAYS} days)"
+    group("No PR: not handled by this skill" + last_days, recent(data["manual"]), countdown=False)
     group("GitHub lookup failed", data["errored"])
     for bucket, title in ESCALATION_TITLES.items():
         escalations(title, bucket)
@@ -344,13 +358,13 @@ def render(data, now_title="Backporting now"):
     passed = data["ci_status"]["high_water_mark"]
     group(f"Next run: CI hasn't passed on {source} yet", data["pending_ci"],
           note=f"CI has passed up to {sha_link(passed)}." if passed else None)
-    bullets(f"Already on {target}", [
+    bullets(f"Already on {target}{last_days}", [
         f"{ref(e)} landed as {', '.join(map(ref, e['matches']))}: {linkify(e['subject'])}"
-        for e in data["already_on_target"]])
-    bullets("Reverted on " + ("main" if source == "main" else f"main or {source}"), [
+        for e in recent(data["already_on_target"])])
+    bullets("Reverted on " + ("main" if source == "main" else f"main or {source}") + last_days, [
         f"{ref(e)} reverted by {ref(e['by'])}: {linkify(e['subject'])}" if "by" in e
         else f"{ref(e)} reverts a commit that isn't on {target}: {linkify(e['reverts'])}"
-        for e in data["reverted"]])
+        for e in recent(data["reverted"])])
     bullets(f"Picked earlier, not pushed yet ({len(data['unpushed'])})", [
         (sha_link(c["source_sha"]) if c["source_sha"] else f"`{c['sha'][:8]}` (local only)")
         + f" {linkify(c['subject'])}" for c in data["unpushed"]])
@@ -421,12 +435,13 @@ def main():
     high_water_mark, ci_jobs = bc.ci_high_water_mark(
         source, args.skip_ci_filter, [j for j in args.ignore_ci_jobs.split(",") if j])
 
+    now = datetime.now(timezone.utc)
     result = classify(
         commits, gh_info, ported_subjects, ported_shas, bc.parse_branch_number(target),
         bc.branch_subject_shas(bc.qualify(chain)) if chain else None,
         lambda sha: high_water_mark is None or sha == high_water_mark
         or bc.is_ancestor(sha, high_water_mark),
-        datetime.now(timezone.utc), blocked)
+        now, blocked)
 
     escalation_prs = held_prs.load(args.fork, target) if args.fork else {}
     if "approved" in escalation_prs:
@@ -450,6 +465,7 @@ def main():
                 for n in PR_SUFFIX_RE.findall(subject)}
     keep, suspects = split_suspects(
         result["cherry_pick"], find_target_hits(bc.qualify(target)), main_prs)
+    add_settled_days([*result["manual"], *suspects, *reverted], now)
     data = {
         **result,
         "cherry_pick": keep,

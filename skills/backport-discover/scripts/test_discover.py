@@ -94,7 +94,8 @@ class AuditTest(unittest.TestCase):
 class RenderTest(unittest.TestCase):
     def test_resolved_plan(self):
         def full(sha, subject, pr_number, **more):
-            return {**entry(sha * 8, subject, pr_number), "milestone": "10.x", "age_days": 40, **more}
+            return {**entry(sha * 8, subject, pr_number), "milestone": "10.x", "age_days": 40,
+                    "settled_days": 7, **more}
         data = {
             "target": "branch_10x", "source": "main", "weeks": 6, "escalation_prs": {},
             "ci_status": {"high_water_mark": None},
@@ -102,7 +103,8 @@ class RenderTest(unittest.TestCase):
             "unpushed": [{"sha": "7" * 8, "subject": "picked (#12)", "source_sha": "8" * 8},
                          {"sha": "9" * 8, "subject": "local fix", "source_sha": None}],
             "blocked": [full("b", "waits (#2)", 2, blocked_by=[3])],
-            "manual": [full("c", "direct", None)],
+            "undecided": [full("a", "where to (#10)", 10, milestone=None)],
+            "manual": [full("c", "direct", None), full("0", "old direct", None, settled_days=8)],
             "reverted": [full("d", "oops (#4)", 4, by={"sha": "e" * 8, "subject": 'Revert "oops (#4)" (#5)'})],
             "cherry_pick": [full("f", "later (#6)", 6, order=2)],
             "suspects": [
@@ -113,11 +115,19 @@ class RenderTest(unittest.TestCase):
         pr, sha = discover.pr_link, discover.sha_link
         self.assertEqual(f"""## Plan for branch_10x
 
-### No PR: not handled by this skill
+### Needs a milestone
+
+[All such PRs](https://github.com/apache/solr/pulls?q=is:pr+is:merged+base:main+no:milestone)
 
 | Hash | Commit | Milestone | Age |
 |---|---|---|---|
-| {sha("c" * 8)} | direct | 10.x | 40d (**leaves the window in 2d**) |
+| {sha("a" * 8)} | where to ({pr(10)}) | - | 40d (**leaves the window in 2d**) |
+
+### No PR: not handled by this skill (last 7 days)
+
+| Hash | Commit | Milestone | Age |
+|---|---|---|---|
+| {sha("c" * 8)} | direct | 10.x | 40d |
 
 ### Blocked by another PR
 
@@ -125,11 +135,11 @@ class RenderTest(unittest.TestCase):
 |---|---|---|---|---|
 | {sha("b" * 8)} | waits ({pr(2)}) | 10.x | 40d | {pr(3)} |
 
-### Already on branch_10x
+### Already on branch_10x (last 7 days)
 
 - {pr(9)} ({sha("3" * 8)}) landed as {sha("4" * 8)}: same ({pr(9)})
 
-### Reverted on main
+### Reverted on main (last 7 days)
 
 - {pr(4)} ({sha("d" * 8)}) reverted by {pr(5)} ({sha("e" * 8)}): oops ({pr(4)})
 
