@@ -4,17 +4,25 @@ List what is pending for a release branch, derived afresh from git, GitHub PR
 milestones and CI. Nothing is stored.
 
 A commit of main within the lookback window is pending if the target has
-neither its subject nor a "cherry picked from" trailer naming it. A milestone
+neither its subject nor a "cherry picked from" trailer naming it. The user's local
+target branch counts too, so that picks not pushed yet aren't repeated. A milestone
 N.x on its PR means branch_Nx and every later line need the commit.
 
 branch_9x is cherry-picked from branch_10x's copy, which may already carry
 adaptations, and is gated on branch_10x's CI.
 
-Output (stdout): the plan as Markdown, ready to show the user. --json FILE also
-writes the data: these lists, oldest first, each entry being
+Output (stdout): the plan as Markdown, ready to show the user. But if there are
+suspects, prints those instead: compare each with its matches, then get the plan
+with --resolve FILE --pick <shas that are different changes>.
+
+--json FILE is where the data goes: these lists, oldest first, each entry being
 {sha, date, author, subject, pr_number, milestone, age_days}:
   cherry_pick        : milestone needs the target, and CI has passed
-  dropped            : would be in cherry_pick, but see its "reason"
+  suspects           : same, but target commits ("matches") name its issue or PR.
+                       --resolve empties this into cherry_pick and already_on_target
+  already_on_target  : suspects that were confirmed
+  reverted           : reverted on the source branch by "by", or itself the revert
+                       of a commit the target doesn't have ("reverts", its subject)
   pending_ci         : same, but newer than the CI high-water-mark
   needs_10x_backport : branch_9x only: not on branch_10x yet
   undecided          : the PR has no N.x milestone
@@ -25,9 +33,11 @@ writes the data: these lists, oldest first, each entry being
                        Listed however old the commit is.
 An entry with "unblocked": true was labeled and its blockers have since landed.
 An entry with "reverts_target": true reverts a commit that is on the target.
+Also unpushed: [{sha, subject, source_sha}], the commits only on the local target,
+oldest first; source_sha is what it was picked from, or null.
 Also unlabel: PR numbers whose bp:blocked label is obsolete; escalation_prs: with
 --fork, the output of held_prs.py (cherry_pick leaves out the commits it lists);
-plus target, source (the branch cherry_pick shas are on) and ci_status.
+plus target, source (the branch cherry_pick shas are on), weeks and ci_status.
 """
 
 import argparse
@@ -43,6 +53,7 @@ CHERRY_PICK_SOURCE_OVERRIDE = {"branch_9x": "branch_10x"}
 BUCKETS = ("cherry_pick", "pending_ci", "needs_10x_backport", "undecided", "manual", "errored",
            "blocked")
 REVERT_RE = re.compile(r'^Revert "(.*)"')
+PR_SUFFIX_RE = re.compile(r"\(#(\d+)\)\s*$")
 REVERTED_SHA_RE = re.compile(r"This reverts commit ([0-9a-f]{7,40})")
 BLOCKED_LABEL = "bp:blocked"
 MARKER_RE = re.compile(r"<!-- bp-blocked (\S+)((?: #\d+)+) -->")
@@ -148,48 +159,92 @@ def apply_labels(prs, target, commits, gh_info, ported_subjects, ported_shas):
     return blocked, unlabel
 
 
-def audit(candidates, ported_subjects, ported_shas, source_log, target_hits):
-    """Split candidates into (keep, dropped). source_log is [(sha, subject, body)]
-    of the source branch; target_hits(entry) gives [(sha, subject, body)] of target
-    commits naming the entry's issue or PR."""
-    keep, dropped = [], []
-    bodies = {sha: body for sha, _, body in source_log}
+def split_reverted(entries, ported_subjects, ported_shas, log):
+    """Split entries into (keep, reverted). log is [(sha, subject, body)], newest
+    first, of the branch the entries are on."""
+    keep, reverted = [], []
+    bodies = {sha: body for sha, _, body in log}
 
-    def reverted_by(entry):
+    def reverter(entry):
         own = [entry[key] for key in ("sha", "main_sha") if key in entry]
-        for sha, subject, body in source_log:
+        for sha, subject, body in log:
+            if sha in own:
+                break  # the rest is older
             if subject.startswith(f'Revert "{entry["subject"]}"') or any(
                     o.startswith(named) for named in REVERTED_SHA_RE.findall(body) for o in own):
-                return sha
+                return {"sha": sha, "subject": subject}
         return None
 
-    for entry in candidates:
-        reason = None
+    for entry in entries:
+        by = reverter(entry)
         quoted = REVERT_RE.match(entry["subject"])
+        if by:
+            reverted.append({**entry, "by": by})
+            continue
         if quoted:
             named = REVERTED_SHA_RE.findall(bodies.get(entry["sha"], ""))
             if quoted.group(1) in ported_subjects or any(
                     ported.startswith(sha) for sha in named for ported in ported_shas):
                 entry["reverts_target"] = True
             else:
-                reason = "reverts a commit that isn't on the target"
-        elif reverted_by(entry):
-            reason = f"reverted on the source branch by {reverted_by(entry)[:11]}"
+                reverted.append({**entry, "reverts": quoted.group(1)})
+                continue
+        keep.append(entry)
+    return keep, reverted
+
+
+def split_suspects(entries, target_hits, main_prs):
+    """Split entries into (keep, suspects). target_hits(entry) gives [(sha, subject,
+    body)] of target commits naming the entry's issue or PR; main_prs is the numbers
+    of the PRs merged to main."""
+    def is_other_change(entry, subject, body):
+        """Whether the hit is known to belong to some other commit of main."""
+        if bc.TRAILER_RE.search(body):
+            return True
+        if re.search(rf"#{entry['pr_number']}\b", f"{subject}\n{body}"):
+            return False
+        named = re.findall(r"#(\d+)", subject)
+        return bool(named) and int(named[-1]) in main_prs
+
+    keep, suspects = [], []
+    for entry in entries:
+        matches = [] if entry.get("reverts_target") else [
+            {"sha": sha, "subject": subject} for sha, subject, body in target_hits(entry)
+            if not is_other_change(entry, subject, body)]
+        if matches:
+            suspects.append({**entry, "matches": matches})
         else:
-            # a hit with a trailer is the backport of some other commit
-            hits = [f"{sha[:11]} {subject}" for sha, subject, body in target_hits(entry)
-                    if not bc.TRAILER_RE.search(body)]
-            if hits:
-                reason = "maybe on the target already: " + "; ".join(hits)
-        if reason:
-            entry["reason"] = reason
-        (dropped if reason else keep).append(entry)
-    return keep, dropped
+            keep.append(entry)
+    return keep, suspects
+
+
+def resolve(data, picks):
+    """Empty suspects: those whose sha starts with one of picks are different changes
+    from their matches, the others are already on the target."""
+    unknown = [p for p in picks if not any(e["sha"].startswith(p) for e in data["suspects"])]
+    if unknown:
+        raise SystemExit(f"not a suspect: {', '.join(unknown)}")
+    for entry in data["suspects"]:
+        picked = entry["sha"].startswith(tuple(picks))
+        data["cherry_pick" if picked else "already_on_target"].append(entry)
+    data["suspects"] = []
+    data["cherry_pick"].sort(key=lambda e: e["order"])
 
 
 def log_records(*args):
     out = bc.git("log", "--format=%H%x1f%s%x1f%b%x1e", *args)
     return [tuple(r.strip("\n").split("\x1f")) for r in out.split("\x1e") if r.strip("\n")]
+
+
+def unpushed_commits(target, upstream_subjects):
+    """What the local target branch, if there is one, has beyond upstream's."""
+    local = f"refs/heads/{target}"
+    if subprocess.run(["git", "rev-parse", "-q", "--verify", local], capture_output=True).returncode:
+        return []
+    return [{"sha": sha, "subject": subject,
+             "source_sha": next(iter(reversed(bc.TRAILER_RE.findall(body))), None)}
+            for sha, subject, body in reversed(log_records(f"{bc.qualify(target)}..{local}"))
+            if subject not in upstream_subjects]
 
 
 def find_target_hits(target_ref):
@@ -203,68 +258,118 @@ def find_target_hits(target_ref):
 
 
 ESCALATION_TITLES = {
-    "approved": "Approved escalation PRs, to land now",
-    "changes": "Escalation PRs with changes requested",
     "held": "Escalation PRs awaiting a decision",
     "reopen": "Escalation PRs closed without a decision",
+    "changes": "Escalation PRs with changes requested",
     "declined": "Declined escalation PRs, to close",
     "done": "Escalation PRs already landed, to close",
 }
+URL = f"https://github.com/{bc.REPO}"
 
 
-def render(data, weeks):
-    """The plan as Markdown. Empty groups are left out."""
-    url = f"https://github.com/{bc.REPO}"
+def pr_link(number):
+    return f"[#{number}]({URL}/pull/{number})"
 
-    def pr(number):
-        return f"[#{number}]({url}/pull/{number})"
 
-    def table(entries, extra=None, value=None):
-        lines = ["| Hash | Commit | Milestone | Age |" + (f" {extra} |" if extra else ""),
-                 "|---|---|---|---|" + ("---|" if extra else "")]
+def sha_link(sha):
+    return f"[{sha[:8]}]({URL}/commit/{sha})"
+
+
+def linkify(subject):
+    """subject as Markdown, with its PR numbers and JIRA keys linked."""
+    subject = re.sub(r"([\\|\[\]*`<])", r"\\\1", subject)
+    subject = re.sub(r"\bSOLR-\d+", lambda m: f"[{m[0]}](https://issues.apache.org/jira/browse/{m[0]})",
+                     subject)
+    return re.sub(r"(?<!\w)#(\d+)", lambda m: pr_link(m[1]), subject)
+
+
+def ref(commit):
+    """A commit as "#N (sha)", or its sha if it has no PR."""
+    number = commit.get("pr_number") or next(iter(PR_SUFFIX_RE.findall(commit["subject"])), None)
+    return f"{pr_link(number)} ({sha_link(commit['sha'])})" if number else sha_link(commit["sha"])
+
+
+def render_suspects(data):
+    return "\n\n".join(
+        ["Not the plan yet. Is each commit the same change as one of its matches?"]
+        + [f"{e['sha']} {e['subject']}\n" + "\n".join(
+            f"    {m['sha']} {m['subject']}" for m in e["matches"]) for e in data["suspects"]]
+        + ["Then: --resolve <the --json file> --pick <each sha that is a different change>"])
+
+
+def render(data, now_title="Backporting now"):
+    """The plan as Markdown, what happens next being last. Empty groups are left out."""
+    target, source = data["target"], data["source"]
+    parts = [f"## Plan for {target}"]
+
+    def group(title, entries, column=None, value=None, countdown=True, note=None):
+        if not entries:
+            return
+        lines = ["| Hash | Commit | Milestone | Age |" + (f" {column} |" if column else ""),
+                 "|---|---|---|---|" + ("---|" if column else "")]
         for e in entries:
-            subject = e["subject"].replace("|", "\\|")
-            if e["pr_number"]:
-                subject = subject.removesuffix(f"(#{e['pr_number']})").rstrip()
-                subject += f" ({pr(e['pr_number'])})"
+            subject = linkify(e["subject"])
+            if e["pr_number"] and f"#{e['pr_number']}" not in e["subject"]:
+                subject += f" ({pr_link(e['pr_number'])})"
             if e.get("reverts_target"):
                 subject = "**Reverts a commit on the target:** " + subject
-            age, left = f"{e['age_days']}d", weeks * 7 - e["age_days"]
-            if e["age_days"] >= 28 and left >= 0 and entries is not data["cherry_pick"]:
+            age, left = f"{e['age_days']}d", data["weeks"] * 7 - e["age_days"]
+            if countdown and e["age_days"] >= 28 and left >= 0:
                 age += f" (**leaves the window in {left}d**)"
-            lines.append(f"| [{e['sha'][:8]}]({url}/commit/{e['sha']}) | {subject} "
-                         f"| {e['milestone'] or '-'} | {age} |" + (f" {value(e)} |" if extra else ""))
-        return "\n".join(lines)
+            lines.append(f"| {sha_link(e['sha'])} | {subject} | {e['milestone'] or '-'} | {age} |"
+                         + (f" {value(e)} |" if column else ""))
+        parts.extend([f"### {title}", *([note] if note else []), "\n".join(lines)])
 
-    parts = [f"## Pending for {data['target']}",
-             table(data["cherry_pick"]) if data["cherry_pick"] else "Nothing to cherry-pick."]
+    def bullets(title, lines):
+        if lines:
+            parts.extend([f"### {title}", "\n".join(f"- {line}" for line in lines)])
 
-    def group(title, entries, *extra):
-        if entries:
-            parts.extend([f"### {title}", table(entries, *extra)])
-
-    for bucket, title in ESCALATION_TITLES.items():
+    def escalations(title, bucket):
         # a closed declined PR needs nothing more
         prs = [p for p in data["escalation_prs"].get(bucket, []) if bucket != "declined" or p["open"]]
-        if prs:
-            prs.sort(key=lambda p: -p["age_days"])
-            parts.extend([f"### {title}", "\n".join(
-                f"- [{'/'.join(p['url'].split('/')[3:5])} #{p['number']}]({p['url']}) "
-                f"(`{p['branch']}`), {p['age_days']}d old" for p in prs)])
-    group("Dropped by the audit", data["dropped"],
-          "Reason", lambda e: e["reason"].replace("|", "\\|"))
-    group(f"Waiting for CI (passed up to {(data['ci_status']['high_water_mark'] or 'none')[:11]})",
-          data["pending_ci"])
-    if data["source"] != "main" and data["cherry_pick"]:
-        parts.append(f"Docker Nightly results for {data['source']} aren't checked.")
-    group("Needs branch_10x first", data["needs_10x_backport"])
-    group("Blocked", data["blocked"],
-          "Blocked by", lambda e: ", ".join(map(pr, e["blocked_by"])) or "not named")
-    group(f"No milestone ([search]({url}/pulls?q=is:pr+is:merged+base:main+no:milestone))",
-          data["undecided"])
-    group("No PR, backport by hand", data["manual"])
+        bullets(title, [
+            f"[{'/'.join(p['url'].split('/')[3:5])} #{p['number']}]({p['url']}) "
+            f"(`{p['branch']}`), {p['age_days']}d old" for p in sorted(prs, key=lambda p: -p["age_days"])])
+
+    group("Needs a milestone", data["undecided"],
+          note=f"[All such PRs]({URL}/pulls?q=is:pr+is:merged+base:main+no:milestone)")
+    group("No PR: not handled by this skill", data["manual"])
     group("GitHub lookup failed", data["errored"])
+    for bucket, title in ESCALATION_TITLES.items():
+        escalations(title, bucket)
+    group("Blocked by another PR", data["blocked"],
+          "Blocked by", lambda e: ", ".join(map(pr_link, e["blocked_by"])) or "not named",
+          countdown=False)
+    group("Needs branch_10x first", data["needs_10x_backport"])
+    passed = data["ci_status"]["high_water_mark"]
+    group(f"Next run: CI hasn't passed on {source} yet", data["pending_ci"],
+          note=f"CI has passed up to {sha_link(passed)}." if passed else None)
+    bullets(f"Already on {target}", [
+        f"{ref(e)} landed as {', '.join(map(ref, e['matches']))}: {linkify(e['subject'])}"
+        for e in data["already_on_target"]])
+    bullets("Reverted on " + ("main" if source == "main" else f"main or {source}"), [
+        f"{ref(e)} reverted by {ref(e['by'])}: {linkify(e['subject'])}" if "by" in e
+        else f"{ref(e)} reverts a commit that isn't on {target}: {linkify(e['reverts'])}"
+        for e in data["reverted"]])
+    bullets(f"Picked earlier, not pushed yet ({len(data['unpushed'])})", [
+        (sha_link(c["source_sha"]) if c["source_sha"] else f"`{c['sha'][:8]}` (local only)")
+        + f" {linkify(c['subject'])}" for c in data["unpushed"]])
+    escalations("Approved escalation PRs, landing now", "approved")
+    group(f"{now_title} ({len(data['cherry_pick'])})", data["cherry_pick"], countdown=False)
+    if not data["cherry_pick"]:
+        parts.append(f"### {now_title}: no commits")
+    checked = [e for e in data["cherry_pick"] if "matches" in e]
+    if checked:
+        parts.append(f"Checked, and not on {target} yet despite a shared issue or PR number: " + "; ".join(
+            f"{ref(e)} differs from {', '.join(map(ref, e['matches']))}" for e in checked) + ".")
+    if source != "main" and data["cherry_pick"]:
+        parts.append(f"Docker Nightly results for {source} aren't checked.")
     return "\n\n".join(parts)
+
+
+def save(data, path):
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
 
 
 def main():
@@ -274,8 +379,25 @@ def main():
     parser.add_argument("--skip-ci-filter", action="store_true")
     parser.add_argument("--ignore-ci-jobs", default="", help="comma-separated, see ci-status.py")
     parser.add_argument("--fork", help="owner/name of the fork holding escalation PRs")
-    parser.add_argument("--json", help="file to write the data to")
+    parser.add_argument("--json", metavar="FILE",
+                        help="file to write the data to (required without --resolve)")
+    parser.add_argument("--report", action="store_true", help='title the last group "Would backport"')
+    parser.add_argument("--resolve", metavar="FILE",
+                        help="settle the suspects in an earlier run's --json FILE and print the plan")
+    parser.add_argument("--pick", nargs="*", default=[], metavar="SHA",
+                        help="with --resolve: the suspects that aren't on the target")
     args = parser.parse_args()
+    now_title = "Would backport" if args.report else "Backporting now"
+
+    if args.resolve:
+        with open(args.resolve, encoding="utf-8") as fh:
+            data = json.load(fh)
+        resolve(data, args.pick)
+        save(data, args.resolve)
+        print(render(data, now_title))
+        return
+    if not args.json:
+        parser.error("--json is required")
 
     target = bc.debase(args.target)
     chain = CHERRY_PICK_SOURCE_OVERRIDE.get(target)
@@ -291,6 +413,11 @@ def main():
          if c["subject"] not in ported_subjects and c["sha"] not in ported_shas])
     blocked, unlabel = apply_labels(
         labeled_prs(), target, commits, gh_info, ported_subjects, ported_shas)
+    # labels and blockers go by what is pushed; the rest counts local picks as done
+    unpushed = unpushed_commits(target, ported_subjects)
+    local_sources = {c["source_sha"] for c in unpushed if c["source_sha"]}
+    ported_subjects |= {c["subject"] for c in unpushed}
+    ported_shas |= local_sources
     high_water_mark, ci_jobs = bc.ci_high_water_mark(
         source, args.skip_ci_filter, [j for j in args.ignore_ci_jobs.split(",") if j])
 
@@ -302,26 +429,43 @@ def main():
         datetime.now(timezone.utc), blocked)
 
     escalation_prs = held_prs.load(args.fork, target) if args.fork else {}
+    if "approved" in escalation_prs:
+        escalation_prs["approved"] = [
+            p for p in escalation_prs["approved"]
+            if not any(sha.startswith(p["sha"]) for sha in local_sources)]
     escalation_shas = tuple(p["sha"] for prs in escalation_prs.values() for p in prs)
-    keep, dropped = audit(
-        [e for e in result["cherry_pick"] if not e["sha"].startswith(escalation_shas)],
-        ported_subjects, ported_shas,
-        log_records(f"--since={args.weeks + 2} weeks ago", bc.qualify(source)),
-        find_target_hits(bc.qualify(target)))
+    since = f"--since={args.weeks + 2} weeks ago"
+    source_log = log_records(since, bc.qualify(source))
+    main_log = log_records(since, bc.qualify("main")) if chain else source_log
+    result["cherry_pick"] = [
+        {**e, "order": i} for i, e in enumerate(result["cherry_pick"])
+        if not e["sha"].startswith(escalation_shas)]
+    reverted = []
+    for bucket, log in (("undecided", main_log), ("manual", main_log), ("cherry_pick", source_log)):
+        result[bucket], gone = split_reverted(result[bucket], ported_subjects, ported_shas, log)
+        reverted += gone
+    # a revert shown as some commit's "by" needs no line of its own
+    reverters = {e["by"]["sha"] for e in reverted if "by" in e}
+    main_prs = {int(n) for subject in bc.branch_subjects(bc.qualify("main"))
+                for n in PR_SUFFIX_RE.findall(subject)}
+    keep, suspects = split_suspects(
+        result["cherry_pick"], find_target_hits(bc.qualify(target)), main_prs)
     data = {
         **result,
         "cherry_pick": keep,
-        "dropped": dropped,
+        "suspects": suspects,
+        "already_on_target": [],
+        "reverted": [e for e in reverted if "by" in e or e["sha"] not in reverters],
         "escalation_prs": escalation_prs,
         "unlabel": unlabel,
+        "unpushed": unpushed,
         "target": target,
         "source": source,
+        "weeks": args.weeks,
         "ci_status": {"high_water_mark": high_water_mark, "jobs": ci_jobs},
     }
-    if args.json:
-        with open(args.json, "w", encoding="utf-8") as fh:
-            json.dump(data, fh, indent=2)
-    print(render(data, args.weeks))
+    save(data, args.json)
+    print(render_suspects(data) if suspects else render(data, now_title))
 
 
 if __name__ == "__main__":

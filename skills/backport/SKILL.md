@@ -45,6 +45,11 @@ step below needs a setting.
 - **No commit hashes given** -> **Discovery mode**: backport everything pending and CI-safe,
   without asking which.
 
+Whenever you write to the user, make every PR number, commit hash and JIRA key a link: PRs and
+commits on `https://github.com/apache/solr`, JIRA on `https://issues.apache.org/jira/browse/`. Name
+an escalation PR with its repo, e.g. `dsmiley/solr #32`. A hash that exists only locally has no
+page: link the commit it was picked from.
+
 Nothing is stored between runs: what's done, pending or waiting is re-derived from git, GitHub PR
 milestones and escalation PRs.
 
@@ -66,23 +71,28 @@ python3 ${CLAUDE_PLUGIN_ROOT}/skills/backport-discover/scripts/discover.py --tar
   --fork <fork> --json <scratchpad>/plan.json [--ignore-ci-jobs "<names>"]
 ```
 
-It prints the plan as Markdown and writes the same data to the JSON file; `<fork>` is defined
-under "Escalation". `cherry_pick` already leaves out what the escalation PRs hold and what the audit
-(T3) dropped. `--ignore-ci-jobs` is for a known-broken unrelated job, only when the user asks; say
-so in the report.
+It writes the data to the JSON file; `<fork>` is defined under "Escalation". `cherry_pick` already
+leaves out what the escalation PRs hold and what was reverted. `--ignore-ci-jobs` is for a
+known-broken unrelated job, only when the user asks; say so in the report.
 
-### T3. Check what the audit dropped
+### T3. Check the suspects
 
-The script drops a candidate that was reverted on the source, that reverts a commit the target
-doesn't have, or whose issue or PR number a target commit already names. Only the last is a guess:
-compare the two commits (`git show --stat`), and if they are plainly different changes, put the
-candidate back and say so. Otherwise it stays dropped, for the user to check.
+If a target commit names a candidate's issue or PR number, the script can't always tell whether the
+candidate has landed already. It then prints those suspects instead of the plan. Compare each with
+its matches (`git show --stat`, and the diffs if that doesn't settle it), then get the plan:
+
+```bash
+python3 ${CLAUDE_PLUGIN_ROOT}/skills/backport-discover/scripts/discover.py \
+  --resolve <scratchpad>/plan.json --pick <sha of each suspect that is a different change>
+```
+
+Suspects not given to `--pick` are reported as already on the target. Without suspects, T2 printed
+the plan.
 
 ### T4. Say what you're going to do
 
-**Paste the script's whole Markdown output into your reply** (tool output is not shown to the
-user), with any T3 correction, leaving out no group. No command that changes anything may come
-first. Then proceed without waiting.
+**Paste the whole Markdown plan into your reply, unedited** (tool output is not shown to the user).
+No command that changes anything may come first. Then proceed without waiting.
 
 Then, for each PR number in the JSON's `unlabel`:
 `gh pr edit <N> --repo apache/solr --remove-label bp:blocked`, and carry out "Held commits" (under
@@ -91,6 +101,9 @@ Then, for each PR number in the JSON's `unlabel`:
 ### T5. Execute
 
 If there are candidates or approved escalation PRs, run **Execution** with them, oldest first.
+
+If there are none, but `unpushed` in the JSON isn't empty (an earlier run's picks, on the local
+target), check out the target and run Execution from D4b, so that they get checked and pushed.
 
 ---
 
@@ -408,21 +421,12 @@ In the summary (D6), report tests as: `not run` / `passed (phase A only)` /
 
 ### D6. Summary
 
-Print a per-commit table:
-
-```
-COMMIT    SUBJECT                                 STATUS
-abcd1234  Fix the foo when bar baz                clean
-deadbeef  Refactor frobnicator                    resolved-by-llm
-f00dfeed  Rework the widget cache                 escalated
-cafebabe  Tidy the gizmo loader                   escalation-pr <fork> #32
-```
-
-Always name an escalation PR with its repo, linked outside code blocks: `<fork> #32`, e.g. `dsmiley/solr #32`.
+Print a per-commit Markdown table (not in a code block, so that its links work) with the columns
+Commit, Subject and Status, e.g. `clean`, `resolved-by-llm`, `escalated` or
+`escalation-pr <fork> #32`.
 
 Then:
-- In Discovery mode, every group of the T4 plan below its first table, updated for what this run
-  did. Never shorten or omit one: this summary may be all the user reads.
+- In Discovery mode, every other group of the T4 plan, updated for what this run did. Never shorten or omit one: this summary may be all the user reads.
 - Every held PR (including ones escalated in this run), with link and age.
 - Commits `waiting` or newly `blocked`, each with its prerequisite and PR link.
 - Target branch (with new local HEAD).

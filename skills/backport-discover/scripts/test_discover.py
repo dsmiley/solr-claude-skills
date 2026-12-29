@@ -56,31 +56,97 @@ class BlockedTest(unittest.TestCase):
              [(e["sha"], e["unblocked"]) for e in result["cherry_pick"]]))
 
 
+def entry(sha, subject, pr_number=1):
+    return {"sha": sha, "subject": subject, "pr_number": pr_number}
+
+
 class AuditTest(unittest.TestCase):
-    def test_reasons(self):
-        def entry(sha, subject):
-            return {"sha": sha, "subject": subject, "pr_number": 1}
+    def test_reverted(self):
+        entries = [
+            entry("3333333", "was reverted"), entry("4444444", 'Revert "was reverted"'),
+            entry("5555555", 'Revert "on target"'), entry("6666666", "reverted by sha"),
+            entry("8888888", "relanded"), entry("9999999", "fine"),
+        ]
+        log = [("8888888", "relanded", ""), ("2222222", 'Revert "relanded"', ""),
+               ("7777777", "undo", "This reverts commit 6666666."),
+               ("4444444", 'Revert "was reverted"', "")]
+        keep, reverted = discover.split_reverted(entries, {"on target"}, set(), log)
+        self.assertEqual(
+            (["5555555", "8888888", "9999999"],
+             {"3333333": "4444444", "4444444": "was reverted", "6666666": "7777777"}),
+            ([e["sha"] for e in keep],
+             {e["sha"]: e["by"]["sha"] if "by" in e else e["reverts"] for e in reverted}))
+
+    def test_suspects(self):
         trailer = f"(cherry picked from commit {'a' * 40})"
         hits = {
-            "1111111": [("t1", "retitled", "")],
-            "2222222": [("t2", "another part of the issue", trailer)],
+            "landed": [("t1", "retitled (#50)", "")],
+            "names-it": [("t2", "port of #1 (#7)", "")],
+            "has-trailer": [("t3", "another part of the issue", trailer)],
+            "other-pr": [("t4", "another part (#7)", ""), ("t5", "tidy (follow-up to #7)", "")],
         }
-        candidates = [
-            entry("1111111", "landed differently"), entry("2222222", "second part"),
-            entry("3333333", "was reverted"), entry("4444444", 'Revert "was reverted"'),
-            entry("5555555", 'Revert "on target" (#2)'), entry("6666666", "reverted by sha"),
-        ]
-        source_log = [("4444444", 'Revert "was reverted"', ""),
-                      ("7777777", "undo", "This reverts commit 6666666.")]
-        keep, dropped = discover.audit(
-            candidates, {"on target"}, set(), source_log, lambda e: hits.get(e["sha"], []))
-        self.assertEqual(
-            (["2222222", "5555555"],
-             {"1111111": "maybe on the target already: t1 retitled",
-              "3333333": "reverted on the source branch by 4444444",
-              "4444444": "reverts a commit that isn't on the target",
-              "6666666": "reverted on the source branch by 7777777"}),
-            ([e["sha"] for e in keep], {e["sha"]: e["reason"] for e in dropped}))
+        keep, suspects = discover.split_suspects(
+            [entry(sha, sha) for sha in hits], lambda e: hits[e["sha"]], {1, 7})
+        self.assertEqual((["has-trailer", "other-pr"], ["landed", "names-it"]),
+                         ([e["sha"] for e in keep], [e["sha"] for e in suspects]))
+
+
+class RenderTest(unittest.TestCase):
+    def test_resolved_plan(self):
+        def full(sha, subject, pr_number, **more):
+            return {**entry(sha * 8, subject, pr_number), "milestone": "10.x", "age_days": 40, **more}
+        data = {
+            "target": "branch_10x", "source": "main", "weeks": 6, "escalation_prs": {},
+            "ci_status": {"high_water_mark": None},
+            **{bucket: [] for bucket in (*discover.BUCKETS, "already_on_target")},
+            "unpushed": [{"sha": "7" * 8, "subject": "picked (#12)", "source_sha": "8" * 8},
+                         {"sha": "9" * 8, "subject": "local fix", "source_sha": None}],
+            "blocked": [full("b", "waits (#2)", 2, blocked_by=[3])],
+            "manual": [full("c", "direct", None)],
+            "reverted": [full("d", "oops (#4)", 4, by={"sha": "e" * 8, "subject": 'Revert "oops (#4)" (#5)'})],
+            "cherry_pick": [full("f", "later (#6)", 6, order=2)],
+            "suspects": [
+                full("1", "SOLR-1: new (#7)", 7, order=1, matches=[{"sha": "2" * 8, "subject": "old (#8)"}]),
+                full("3", "same (#9)", 9, order=0, matches=[{"sha": "4" * 8, "subject": "direct port"}])],
+        }
+        discover.resolve(data, ["1111"])
+        pr, sha = discover.pr_link, discover.sha_link
+        self.assertEqual(f"""## Plan for branch_10x
+
+### No PR: not handled by this skill
+
+| Hash | Commit | Milestone | Age |
+|---|---|---|---|
+| {sha("c" * 8)} | direct | 10.x | 40d (**leaves the window in 2d**) |
+
+### Blocked by another PR
+
+| Hash | Commit | Milestone | Age | Blocked by |
+|---|---|---|---|---|
+| {sha("b" * 8)} | waits ({pr(2)}) | 10.x | 40d | {pr(3)} |
+
+### Already on branch_10x
+
+- {pr(9)} ({sha("3" * 8)}) landed as {sha("4" * 8)}: same ({pr(9)})
+
+### Reverted on main
+
+- {pr(4)} ({sha("d" * 8)}) reverted by {pr(5)} ({sha("e" * 8)}): oops ({pr(4)})
+
+### Picked earlier, not pushed yet (2)
+
+- {sha("8" * 8)} picked ({pr(12)})
+- `99999999` (local only) local fix
+
+### Backporting now (2)
+
+| Hash | Commit | Milestone | Age |
+|---|---|---|---|
+| {sha("1" * 8)} | [SOLR-1](https://issues.apache.org/jira/browse/SOLR-1): new ({pr(7)}) | 10.x | 40d |
+| {sha("f" * 8)} | later ({pr(6)}) | 10.x | 40d |
+
+Checked, and not on branch_10x yet despite a shared issue or PR number: {pr(7)} ({sha("1" * 8)}) differs from {pr(8)} ({sha("2" * 8)}).""",
+                         discover.render(data))
 
 
 if __name__ == "__main__":

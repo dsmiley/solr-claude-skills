@@ -12,4 +12,4 @@ Follow steps T1-T4 of the `backport` skill
 
 - Change nothing: no PR, label, comment or branch changes, including those "Held commits"
   describes. List every held PR with link and age.
-- Title the T4 table "Would backport" and stop there.
+- Pass `--report` to `discover.py` each time, and stop after printing the plan.
