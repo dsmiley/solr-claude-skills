@@ -172,6 +172,8 @@ Never run `git cherry-pick <sha>` yourself, and never edit files or commit while
 the script keeps every conflict on a side branch.
 
 - `clean` -- committed on `<target>`. Run D4a.
+- `docs-merged` -- committed on `<target>`: the only conflicts were separate blocks that both
+  sides added to `.adoc` files, and both are kept. Run D4a.
 - `already-applied` -- nothing to add. Record it and continue.
 - `conflict` -- you are now on the side `branch`, with the conflict in the tree; `<target>` is
   untouched.
@@ -267,7 +269,7 @@ Record `blocked`. If `apache/solr` has no `bp:blocked` label, say so and record 
 
 ### D4a. Per-commit compile check
 
-After every commit lands in the loop -- `clean`, `resolved-by-llm`, `escalation-pr`, or
+After every commit lands in the loop -- `clean`, `docs-merged`, `resolved-by-llm`, `escalation-pr`, or
 `resolved-by-lockfile-regen` (skip this for `already-applied`, which adds no new code) -- run a
 quick compile check before moving to the next commit:
 
@@ -314,8 +316,9 @@ to D5.
 Phase A always runs, however cleanly the commits applied -- a clean cherry-pick doesn't guarantee
 the target branch's checks pass. Phase B (and integration tests, below) is the heavier part:
 **Never start Phase B without asking**, however `test_all_command` is configured:
-`AskUserQuestion` "Run the full test suite?", naming the command. Recommend yes if any commit was
-`resolved-by-llm`, `escalation-pr`, or `resolved-by-lockfile-regen`, otherwise no.
+`AskUserQuestion` "Run the full test suite?", naming the command. Recommend yes if a lockfile was
+regenerated, or a `resolved-by-llm` or `escalation-pr` commit differs from the original in more
+than documentation and context (`git range-diff <original>^! <picked>^!`), otherwise no.
 
 **Phase A -- local compile + lint (always local):**
 ```bash
@@ -422,11 +425,12 @@ In the summary (D6), report tests as: `not run` / `passed (phase A only)` /
 ### D6. Summary
 
 Print a per-commit Markdown table (not in a code block, so that its links work) with the columns
-Commit, Subject and Status, e.g. `clean`, `resolved-by-llm`, `escalated` or
+Commit, Subject and Status, e.g. `clean`, `docs-merged`, `resolved-by-llm`, `escalated` or
 `escalation-pr <fork> #32`.
 
 Then:
-- In Discovery mode, every other group of the T4 plan, updated for what this run did. Never shorten or omit one: this summary may be all the user reads.
+- In Discovery mode, each other group of the T4 plan that this run changed, in full. Name the
+  unchanged ones in one line, pointing to the plan above; don't reprint them.
 - Every escalation PR awaiting a decision (including ones opened in this run), with link and age.
 - Commits `waiting` or newly `blocked`, each with its prerequisite and PR link.
 - Target branch (with new local HEAD).

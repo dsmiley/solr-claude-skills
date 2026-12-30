@@ -24,9 +24,9 @@ class PickTest(unittest.TestCase):
         return subprocess.run(["git", *args], cwd=self.dir, check=True, capture_output=True,
                               text=True).stdout.strip()
 
-    def commit(self, content, message, *args):
-        (self.dir / "file").write_text(content + "\n")
-        self.git("add", "file")
+    def commit(self, content, message, *args, name="file"):
+        (self.dir / name).write_text(content + "\n")
+        self.git("add", name)
         self.git("commit", "-q", "-m", message, *args)
         return self.git("rev-parse", "HEAD")
 
@@ -42,6 +42,29 @@ class PickTest(unittest.TestCase):
         self.assertEqual(
             ({"result": "conflict", "branch": branch, "files": ["file"]}, head, branch),
             (result, self.git("rev-parse", "target"), self.git("branch", "--show-current")))
+
+    def pick_doc(self, base, theirs, ours):
+        """Pick a change of page.adoc from base to theirs onto a target having ours."""
+        self.commit(base, "doc", name="page.adoc")
+        self.git("switch", "-q", "-c", "doc-main")
+        change = self.commit(theirs, "docs (#2)", name="page.adoc")
+        self.git("switch", "-q", "target")
+        self.commit(ours, "other docs", name="page.adoc")
+        return self.pick("pick", change, "target")
+
+    def test_added_doc_blocks_are_both_kept(self):
+        result = self.pick_doc("a\n\nz", "a\n\ntheirs\n\nz", "a\n\nours\n\nz")
+        self.assertEqual(
+            ({"result": "docs-merged", "files": ["page.adoc"]}, "a\n\nours\n\ntheirs\n\nz\n", ""),
+            (result, (self.dir / "page.adoc").read_text(), self.git("status", "--porcelain")))
+
+    def test_edited_doc_line_is_a_conflict(self):
+        result = self.pick_doc("a\n\nold\n\nz", "a\n\ntheirs\n\nz", "a\n\nours\n\nz")
+        self.assertEqual("conflict", result["result"])
+
+    def test_added_sentences_within_a_paragraph_are_a_conflict(self):
+        result = self.pick_doc("a\nz", "a\ntheirs\nz", "a\nours\nz")
+        self.assertEqual("conflict", result["result"])
 
     def test_reopen_keeps_author(self):
         head = self.git("rev-parse", "HEAD")

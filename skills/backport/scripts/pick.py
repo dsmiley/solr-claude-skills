@@ -1,19 +1,26 @@
 #!/usr/bin/env python3
 """Cherry-pick for the backport skill: anything needing edits happens off the target branch.
 
-  pick.py pick <sha> <target>  -- on <target>: commit a clean pick there. On a conflict,
-      leave <target> untouched and re-create the conflict on a side branch.
+  pick.py pick <sha> <target>  -- on <target>: commit a clean pick there, or one whose only
+      conflicts are separate .adoc blocks added at the same spot, keeping both. On any other
+      conflict, leave <target> untouched and re-create it on a side branch.
   pick.py reopen <target>      -- take the last pick off <target> onto a side branch,
       uncommitted, so it can be fixed and committed again with the same author.
 
-Prints JSON: result (clean | already-applied | conflict | reopened), and for the last two
-branch, files and (reopened) message_file.
+Prints JSON: result (clean | docs-merged | already-applied | conflict | reopened), files for
+docs-merged, and for the last two branch, files and (reopened) message_file.
 """
 
 import json
+import os
+import pathlib
 import re
 import subprocess
 import sys
+
+# A conflict hunk in diff3 style: ours, base, theirs.
+HUNK = re.compile(r"^<<<<<<< [^\n]*\n(.*?)^\|{7}[^\n]*\n(.*?)^=======\n(.*?)^>>>>>>> [^\n]*\n",
+                  re.MULTILINE | re.DOTALL)
 
 
 def git(*args, check=True):
@@ -41,9 +48,47 @@ def unmerged():
     return out("diff", "--name-only", "--diff-filter=U").splitlines()
 
 
+def keep_both(text):
+    """text with both sides of every hunk, ours first; None unless each hunk is two separate
+    blocks, sharing no line, added where the base had nothing."""
+    resolved, end = [], 0
+    for hunk in HUNK.finditer(text):
+        ours, base, theirs = hunk.groups()
+        before, after = text[:hunk.start()], text[hunk.end():]
+        starts_block = (not before or before.endswith("\n\n")
+                        or ours.startswith("\n") and theirs.startswith("\n"))
+        ends_block = (not after or after.startswith("\n")
+                      or ours.endswith("\n\n") and theirs.endswith("\n\n"))
+        shared = set(ours.splitlines()) & set(theirs.splitlines()) - {""}
+        if base or shared or not (starts_block and ends_block):
+            return None
+        gap = "" if ours.endswith("\n\n") or theirs.startswith("\n") else "\n"
+        resolved += [text[end:hunk.start()], ours, gap, theirs]
+        end = hunk.end()
+    return "".join(resolved) + text[end:] if resolved else None
+
+
+def merge_docs(files):
+    """Finish the cherry-pick in progress if keep_both settles every conflicted file."""
+    merged = {}
+    for name in files:
+        path = pathlib.Path(name)
+        if path.suffix != ".adoc" or not path.is_file():
+            return False
+        merged[path] = keep_both(path.read_text(encoding="utf-8"))
+        if merged[path] is None:
+            return False
+    for path, text in merged.items():
+        path.write_text(text, encoding="utf-8")
+    git("add", "--", *files)
+    os.environ["GIT_EDITOR"] = "true"
+    git("cherry-pick", "--continue")
+    return True
+
+
 def pick(sha, target):
     require(target)
-    result = git("cherry-pick", "-x", sha, check=False)
+    result = git("-c", "merge.conflictStyle=diff3", "cherry-pick", "-x", sha, check=False)
     if result.returncode == 0:
         return {"result": "clean"}
     if not unmerged():
@@ -52,6 +97,9 @@ def pick(sha, target):
             return {"result": "already-applied"}
         git("cherry-pick", "--abort", check=False)
         sys.exit(result.stderr)
+    files = unmerged()
+    if merge_docs(files):
+        return {"result": "docs-merged", "files": files}
     git("cherry-pick", "--abort")
     branch = side_branch(target, sha)
     git("switch", "-c", branch)
