@@ -39,7 +39,7 @@ the newest commit involved. The plan shows only those of the last SETTLED_SHOWN_
 Also unpushed: [{sha, subject, source_sha}], the commits only on the local target,
 oldest first; source_sha is what it was picked from, or null.
 Also unlabel: PR numbers whose bp:blocked label is obsolete; escalation_prs: with
---fork, the output of held_prs.py (cherry_pick leaves out the commits it lists);
+--fork, the output of escalations.py (cherry_pick leaves out the commits it lists);
 plus target, source (the branch cherry_pick shas are on), weeks and ci_status.
 """
 
@@ -50,7 +50,7 @@ import subprocess
 from datetime import datetime, timezone
 
 import backport_common as bc
-import held_prs
+import escalations
 
 BUCKETS = ("cherry_pick", "pending_ci", "needs_source", "undecided", "manual", "errored",
            "blocked")
@@ -268,7 +268,7 @@ def find_target_hits(target_ref):
 
 
 ESCALATION_TITLES = {
-    "held": "Escalation PRs awaiting a decision",
+    "awaiting": "Escalation PRs awaiting a decision",
     "reopen": "Escalation PRs closed without a decision",
     "changes": "Escalation PRs with changes requested",
     "declined": "Declined escalation PRs, to close",
@@ -395,7 +395,7 @@ def main():
     parser.add_argument("--weeks", type=int, default=6, help="lookback window")
     parser.add_argument("--skip-ci-filter", action="store_true", help="treat every commit as passed")
     parser.add_argument("--ignore-ci-jobs", default="", help="comma-separated, see ci-status.py")
-    parser.add_argument("--fork", help="owner/name of the fork holding escalation PRs")
+    parser.add_argument("--fork", help="owner/name of the fork that has the escalation PRs")
     parser.add_argument("--json", metavar="FILE",
                         help="file to write the data to (required without --resolve)")
     parser.add_argument("--report", action="store_true", help='title the last group "Would backport"')
@@ -449,7 +449,7 @@ def main():
             sha == high_water_mark or bc.is_ancestor(sha, high_water_mark)),
         now, blocked)
 
-    escalation_prs = held_prs.load(args.fork, target) if args.fork else {}
+    escalation_prs = escalations.load(args.fork, target) if args.fork else {}
     if "approved" in escalation_prs:
         escalation_prs["approved"] = [
             p for p in escalation_prs["approved"]

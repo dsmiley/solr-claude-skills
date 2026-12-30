@@ -11,7 +11,7 @@ Not affiliated with or endorsed by the Apache Software Foundation.
 | Skill | What it does |
 |-------|--------------|
 | `backport` | Cherry-pick commits from `main` to a stable branch with LLM-assisted conflict resolution and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Give it commit hashes, or no args to triage-and-execute. |
-| `backport-discover` | Report-only: what `backport` would do now, and what's held or waiting. No execution. |
+| `backport-discover` | Report-only: what `backport` would do now, and what's waiting and why. No execution. |
 | `solr-flaky-test` | Investigate a flaky/failing test end to end: stop if it's already reported or recently fixed (JIRA, PRs, commits); else analyze its CI history and point to repro docs. |
 | `solr-test-history-develocity` | Test-history data source: Jenkins build test reports and per-test outcomes via the Develocity API (~28 days, per-branch). |
 | `solr-test-history-fucit` | Test-history data source: fucit.org's Jenkins report aggregator (failure rates, newly-flaky tests, history back to 2017). |

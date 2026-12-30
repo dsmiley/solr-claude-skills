@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime, timezone
 
-import held_prs
+import escalations
 
 SHA = "a" * 40
 
@@ -24,10 +24,10 @@ class ClassifyTest(unittest.TestCase):
             pr(6, SHA[:12], "CLOSED", "bp:merged"),
             pr(7, "7777777", target="branch_9x"),
         ]
-        result = held_prs.classify(prs, "branch_10x", [SHA], [], datetime(2026, 12, 8, tzinfo=timezone.utc))
-        self.assertEqual(7, result["held"][0]["age_days"])
+        result = escalations.classify(prs, "branch_10x", [SHA], [], datetime(2026, 12, 8, tzinfo=timezone.utc))
+        self.assertEqual(7, result["awaiting"][0]["age_days"])
         self.assertEqual(
-            {"held": [1], "changes": [], "approved": [2], "declined": [3], "reopen": [4], "done": [5]},
+            {"awaiting": [1], "changes": [], "approved": [2], "declined": [3], "reopen": [4], "done": [5]},
             {bucket: [e["number"] for e in entries] for bucket, entries in result.items()})
 
 
@@ -50,7 +50,7 @@ class ReviewDecisionTest(unittest.TestCase):
             reviewed(("stranger", "APPROVED", 3), ("op", "COMMENTED", 3)),
         ]
         self.assertEqual(["approved", "declined", "changes", None, None],
-                         [held_prs.review_decision(case, ["merger", "other", "op"]) for case in cases])
+                         [escalations.review_decision(case, ["merger", "other", "op"]) for case in cases])
 
 
 if __name__ == "__main__":

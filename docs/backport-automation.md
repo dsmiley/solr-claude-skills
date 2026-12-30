@@ -9,7 +9,7 @@ Backport commits from `main` to a stable branch (initially `branch_10x`) every d
 - Clean cherry-picks and easy conflict resolutions need no human input.
 - Hard resolutions, and commits implicated by test failures, are put to the **original committer**, not to the pusher.
 - The pusher's only routine action is one push of a prepared, tested batch.
-- Held-back commits are normal. The daily train never waits for them.
+- Commits awaiting a decision are normal. The daily train never waits for them.
 
 ### Non-goals
 
@@ -90,7 +90,7 @@ The long-term aim is for the Apache project to own this, so any committer can ru
 - **Pending set:** commits on the source branch not on the target, within the pair's lookback window (default 6 weeks), minus declined ones. Older commits are out of scope, so history never has to be cleared or backfilled. Today's skill measures the window by commit date and applies it to every commit; the two guards in "No commit falls through the cracks" (downtime is not expiry, milestoned commits never expire) are not yet built.
 - **Should-backport signal:** PR milestone (commits with a PR), on the commit's PR. Commits without a PR are backported by hand (section 5.2).
 
-### Held state (on escalation PRs)
+### Escalation state (on escalation PRs)
 
 Every escalated commit has a fork branch named `backport/<target>/<origin-PR#>-<short-hash>` and one PR titled `[#<origin-PR#>] <original subject>`. The PR-number prefix sorts the list and cross-references the origin. Discovery looks the object up by the hash suffix and never creates a second one. A closed PR counts as a decision only if it carries `bp:declined` or `bp:merged`; any other closed one is reopened with a comment, so a stray close can never act as a silent skip.
 
@@ -140,7 +140,7 @@ No escalation PR: there would be nothing to show. The commit's PR keeps its mile
 
 ### Apply or escalate
 
-The subagent that did the backport decides; the `backport` skill's "Decide" section holds the rules. Trivial conflicts with passing tests are applied. Otherwise it escalates for changed behavior, API, configuration or formats, lost test coverage, new logic, or a security fix; and always when a `major-changes-in-solr-*.adoc` it edits isn't on the target. A planned `backport.md` on the target branch will add branch-specific guidance.
+The subagent that did the backport decides; the rules are under "Decide" in the `backport` skill's `resolve.md`. Trivial conflicts with passing tests are applied. Otherwise it escalates for changed behavior, API, configuration or formats, lost test coverage, new logic, or a security fix; and always when a `major-changes-in-solr-*.adoc` it edits isn't on the target. A planned `backport.md` on the target branch will add branch-specific guidance.
 
 ## 7. Testing
 
@@ -151,7 +151,7 @@ Local-equivalent gate: compile, `tidy` check and `check -x test` on the bot bran
 ### Daily batch
 
 - One **draft** PR against `apache/solr:<target>`, from `backport/batch/<target>/<date>` in the bot account's fork. Draft disables the merge button: a squash would destroy the `-x` commits.
-- Its commits are the clean, easy and approved backports, one each. The body lists them with their classification, and the held commits.
+- Its commits are the clean, easy and approved backports, one each. The body lists them with their classification, and the commits awaiting a decision.
 - The existing `pull_request` workflows test it, path-filtered over the whole batch. A batch may skip suites; Jenkins is the backstop.
 - This costs one CI run per batch on the shared ASF queue.
 
@@ -163,7 +163,7 @@ On a failed check:
 2. Otherwise find the commit at fault (bisecting locally if unclear). Fix it, or drop it from the batch and escalate with the failure evidence.
 3. Force-push the batch branch, the only branch rewritten this way, and let CI run again.
 
-Cross-commit breakage (a commit that needs a held predecessor) surfaces here and is handled the same way.
+Cross-commit breakage (a commit that needs a predecessor still awaiting a decision) surfaces here and is handled the same way.
 
 ## 8. Escalation
 
@@ -182,7 +182,7 @@ Escalation PR (fork, base `branch_10x`) body:
 
 Committer options: approve, decline ("I'll do it myself"), defer, or push a fix commit to the bot branch (the fork grants write access to named committers, or they comment suggested changes for the bot to apply). If the bot force-pushes the branch because `main` moved, the diff change resets `bp:approved` to `bp:needs-input`, with a notice.
 
-Age is measured from the commit's date on the source branch. Held commits are listed in the run report with their age. At 4 weeks (configurable per pair), the pusher is notified explicitly (a separate "needs your action" section in the run report) so they can act, for example by asking the committer for a decision. Unmilestoned PRs and no-PR commits leave the window at 6 weeks and are listed once in the run report, so nothing disappears silently. Commits whose milestone names the target never expire; they stay held, with the alert repeating weekly after 4 weeks. Automating this follow-up is a later refinement.
+Age is measured from the commit's date on the source branch. Commits awaiting a decision are listed in the run report with their age. At 4 weeks (configurable per pair), the pusher is notified explicitly (a separate "needs your action" section in the run report) so they can act, for example by asking the committer for a decision. Unmilestoned PRs and no-PR commits leave the window at 6 weeks and are listed once in the run report, so nothing disappears silently. Commits whose milestone names the target never expire; they stay listed, with the alert repeating weekly after 4 weeks. Automating this follow-up is a later refinement.
 
 ## 9. Daily run algorithm
 
@@ -191,13 +191,13 @@ Age is measured from the commit's date on the source branch. Held commits are li
 3. Derive the pending set (section 4).
 4. For each commit, find its escalation PR by branch name and act by its state:
    - none: cherry-pick and classify (sections 5 and 6); create a PR only if escalating.
-   - `held`: nudge if overdue.
+   - `awaiting`: nudge if overdue.
    - `approved`: include in the batch.
    - `declined`: skip.
 5. Push the batch and open or update the batch PR. New commits restart its CI.
 6. Watch the checks, then land.
 7. Reconcile (see "No commit falls through the cracks").
-8. Report: the batch, the held commits with reason, age and escalation PR link, the no-PR commits awaiting a manual backport, and the 4-week "needs your action" list. With nothing to push there is no batch PR, and the report carries the held list.
+8. Report: the batch, the commits awaiting a decision with reason, age and escalation PR link, the no-PR commits awaiting a manual backport, and the 4-week "needs your action" list. With nothing to push there is no batch PR, and the report still carries that list.
 
 ### Landing
 
@@ -242,15 +242,15 @@ Waiting for human input may never produce input, so the design guarantees visibi
 - `declined`: closed with `bp:declined`.
 - `in-batch`: in today's batch PR.
 - `manual`: a commit with no PR, awaiting its committer's backport.
-- `held`: an open escalation PR, or a merged PR still lacking a milestone, with its age.
+- `awaiting`: an open escalation PR, or a merged PR still lacking a milestone, with its age.
 - `expired`: a `manual` or unmilestoned commit that aged out, listed once.
 - `errored`: the cherry-pick, an LLM call or a tool failed. The commit stays pending and is listed; an error never skips a commit.
 
 A commit in none of these, or in two, fails the run.
 
 **Guards**
-- **Milestone is a commitment.** A commit whose PR milestone names the target never expires, so a non-answering committer cannot make it age out. It stays held and the 4-week alert repeats weekly.
-- **Ambiguous commits are findable.** A PR with no milestone is held by the PR itself (section 5.1) and appears in the run report with its age and in the undecided-PRs search link. A commit with no PR is listed as `manual` (section 5.2).
+- **Milestone is a commitment.** A commit whose PR milestone names the target never expires, so a non-answering committer cannot make it age out. It stays listed and the 4-week alert repeats weekly.
+- **Ambiguous commits are findable.** A PR with no milestone is tracked by the PR itself (section 5.1) and appears in the run report with its age and in the undecided-PRs search link. A commit with no PR is listed as `manual` (section 5.2).
 - **Downtime is not expiry.** Age and expiry are evaluated as of the last successful run. The run report records `last-successful-run`. An independent check (a separate trigger in the cloud; the operator's habit locally) alerts the configured team if there is no success within N days. A scheduled workflow cannot detect its own absence, so a watcher is needed.
 - **Closure is not a decision** unless labeled (section 4). A closed unlabeled object is reopened.
 - **Weak matches are never final.** Subject-match "already backported" results are listed for confirmation (section 4).
@@ -282,7 +282,7 @@ Milestones are incremental. Each is useful on its own and moves one more piece o
 | 1b. Bot account | Escalation PRs and `bp:blocked` comments and labels are written by `@solrbot` (section 3). | One escalation PR and one blocked comment posted by it, and discovery reads both |
 | 2. Batch PR on `apache/solr` | CI tests the batch, `land.py` pushes it (sections 7 and 9). | A batch lands from a background watch, and one left open lands on the next run |
 | 3. Test failures create exception PRs | A commit at fault for a failed batch check is dropped from the batch and escalated (section 7). | Flakes are told apart from real failures, and implicated commits are escalated correctly |
-| Later (TBD) | Branch notes skill: seeding and then auto-proposed entries (see "Branch notes skill"); JIRA resolution automation (see "JIRA resolution"); the bot repo with on-demand and scheduled runs and shared notifications (section 3); auto-resolve of long-held low-risk commits; more branch pairs; Apache-owned staging repo; a bot-identity push to `apache/solr` (needs INFRA, outside this plan) | |
+| Later (TBD) | Branch notes skill: seeding and then auto-proposed entries (see "Branch notes skill"); JIRA resolution automation (see "JIRA resolution"); the bot repo with on-demand and scheduled runs and shared notifications (section 3); auto-resolve of low-risk commits left undecided for long; more branch pairs; Apache-owned staging repo; a bot-identity push to `apache/solr` (needs INFRA, outside this plan) | |
 
 ### Milestone 2 steps
 

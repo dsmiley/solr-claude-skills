@@ -1,5 +1,5 @@
 """
-Report the escalation PRs that hold back commits from a target branch.
+Report the escalation PRs for a target branch, by what to do with each.
 
 Escalation PRs live on the user's fork with head branch
 backport/<target>/<origin-PR#>-<short source sha>. The PR, its reviews and its
@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 import backport_common as bc
 
 COMMITTER_TEAM = "orgs/apache/teams/solr-committers"
-BUCKETS = ("held", "changes", "approved", "declined", "reopen", "done")
+BUCKETS = ("awaiting", "changes", "approved", "declined", "reopen", "done")
 
 
 def review_decision(pr, committers):
@@ -56,7 +56,7 @@ def classify(prs, target, ported_shas, committers, now):
         elif "bp:declined" in labels:
             bucket = "declined"
         elif is_open:
-            bucket = "approved" if "bp:approved" in labels else review_decision(pr, committers) or "held"
+            bucket = "approved" if "bp:approved" in labels else review_decision(pr, committers) or "awaiting"
         elif "bp:merged" in labels:
             bucket = None
         else:

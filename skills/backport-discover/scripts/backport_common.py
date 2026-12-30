@@ -1,5 +1,5 @@
 """
-Git and GitHub helpers shared by discover.py and held_prs.py. Run directly, it
+Git and GitHub helpers shared by discover.py and escalations.py. Run directly, it
 fetches upstream, then prints the name of its remote and its stable branches.
 """
 
@@ -206,7 +206,7 @@ def ci_high_water_mark(source, skip, ignore_jobs=()):
         cmd += ["--ignore-jobs", ",".join(ignore_jobs)]
     result = subprocess.run(cmd, capture_output=True, text=True)
     if result.returncode != 0:
-        print(f"Warning: ci-status.py failed, holding everything back:\n{result.stderr.strip()}", file=sys.stderr)
+        print(f"Warning: ci-status.py failed, so every commit waits:\n{result.stderr.strip()}", file=sys.stderr)
         return None, []
     data = json.loads(result.stdout)
     return data.get("high_water_mark"), data.get("jobs", [])
