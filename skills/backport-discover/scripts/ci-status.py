@@ -2,7 +2,7 @@
 """
 Report the CI "high-water-mark" for a Solr branch: the newest commit that has
 been verified green across all of Lint, Test, TestIntegration (and Smoketest,
-on release branches), plus, on main, the Docker Nightly GitHub Actions workflow
+on stable branches), plus, on main, the Docker Nightly GitHub Actions workflow
 (GitHub records its runs under main whichever branch they build).
 
 For each job, the "frontier" is the sha of its most recent SUCCESS build,

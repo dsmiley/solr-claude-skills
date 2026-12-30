@@ -1,7 +1,7 @@
 # solr-dev
 
 Claude Code skills for [Apache Solr](https://solr.apache.org/) development, packaged as a
-plugin. Backporting commits to release branches, CI failure triage, and branch commit
+plugin. Backporting commits to stable branches, CI failure triage, and branch commit
 messages.
 
 Not affiliated with or endorsed by the Apache Software Foundation.
@@ -10,7 +10,7 @@ Not affiliated with or endorsed by the Apache Software Foundation.
 
 | Skill | What it does |
 |-------|--------------|
-| `backport` | Cherry-pick commits from `main` to a release branch with LLM-assisted conflict resolution and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Give it commit hashes, or no args to triage-and-execute. |
+| `backport` | Cherry-pick commits from `main` to a stable branch with LLM-assisted conflict resolution and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Give it commit hashes, or no args to triage-and-execute. |
 | `backport-discover` | Report-only: what `backport` would do now, and what's held or waiting. No execution. |
 | `solr-flaky-test` | Investigate a flaky/failing test end to end: stop if it's already reported or recently fixed (JIRA, PRs, commits); else analyze its CI history and point to repro docs. |
 | `solr-test-history-develocity` | Test-history data source: Jenkins build test reports and per-test outcomes via the Develocity API (~28 days, per-branch). |

@@ -14,11 +14,11 @@ def info(milestone, pr_number=1):
     return {"pr_number": pr_number, "milestone": milestone}
 
 
-class ReleaseLinesTest(unittest.TestCase):
+class StableBranchesTest(unittest.TestCase):
     def test_pick_source(self):
-        lines = ["branch_12x", "branch_11x", "branch_9x"]
+        branches = ["branch_12x", "branch_11x", "branch_9x"]
         self.assertEqual(["main", "branch_12x", "branch_11x"],
-                         [backport_common.pick_source(line, lines) for line in lines])
+                         [backport_common.pick_source(b, branches) for b in branches])
 
 
 class CiStatusTest(unittest.TestCase):
@@ -33,7 +33,7 @@ class CiStatusTest(unittest.TestCase):
 class ClassifyTest(unittest.TestCase):
     def test_buckets(self):
         gh_info = {
-            "pick": info("10.x"), "older-line": info("9.x"), "red": info("10.x"),
+            "pick": info("10.x"), "older-branch": info("9.x"), "red": info("10.x"),
             "main-only": info("11.x"), "bare": info(None), "direct": info(None, None),
             "by-subject": info("10.x"), "by-trailer": info("10.x"),
         }
@@ -42,7 +42,7 @@ class ClassifyTest(unittest.TestCase):
             commits, gh_info, {"subject by-subject"}, {"by-trailer"}, 10, None,
             lambda sha: sha != "red", datetime(2026, 12, 8, tzinfo=timezone.utc))
         self.assertEqual(
-            {"cherry_pick": ["pick", "older-line"], "pending_ci": ["red"], "needs_source": [],
+            {"cherry_pick": ["pick", "older-branch"], "pending_ci": ["red"], "needs_source": [],
              "undecided": ["bare"], "manual": ["direct"], "errored": ["lost"], "blocked": []},
             {bucket: [e["sha"] for e in entries] for bucket, entries in result.items()})
 

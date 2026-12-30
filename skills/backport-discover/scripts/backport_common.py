@@ -1,6 +1,6 @@
 """
 Git and GitHub helpers shared by discover.py and held_prs.py. Run directly, it
-fetches upstream, then prints the name of its remote and its release lines.
+fetches upstream, then prints the name of its remote and its stable branches.
 """
 
 import json
@@ -127,7 +127,7 @@ def source_commits(source, since):
 
 
 def parse_branch_number(branch):
-    """Numeric line for a single release branch, e.g. branch_12x -> 12."""
+    """Major version of a stable branch, e.g. branch_12x -> 12."""
     m = re.match(r"^(?:.*/)?branch_(\d+)x$", branch)
     if not m:
         print(f"Cannot parse branch number from '{branch}' (expected branch_Nx, optionally remote-prefixed)", file=sys.stderr)
@@ -135,7 +135,7 @@ def parse_branch_number(branch):
     return int(m.group(1))
 
 
-def release_lines():
+def stable_branches():
     """The branch_<N>x branches of upstream as last fetched, newest first."""
     refs = git("for-each-ref", "--format=%(refname:lstrip=3)",
                f"refs/remotes/{upstream_remote()}/branch_*x").split()
@@ -143,10 +143,10 @@ def release_lines():
                   key=parse_branch_number, reverse=True)
 
 
-def pick_source(target, lines):
-    """The branch that target's backports are picked from: the next newer release
-    line, or main for the newest."""
-    newer = [line for line in lines if parse_branch_number(line) > parse_branch_number(target)]
+def pick_source(target, branches):
+    """The branch that target's backports are picked from: the next newer stable
+    branch, or main for the newest."""
+    newer = [b for b in branches if parse_branch_number(b) > parse_branch_number(target)]
     return min(newer, key=parse_branch_number, default="main")
 
 
@@ -215,4 +215,4 @@ def ci_high_water_mark(source, skip, ignore_jobs=()):
 if __name__ == "__main__":
     git("fetch", upstream_remote())
     print(upstream_remote())
-    print(*release_lines())
+    print(*stable_branches())

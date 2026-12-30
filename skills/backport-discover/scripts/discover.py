@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """
-List what is pending for a release branch, derived afresh from git, GitHub PR
+List what is pending for a stable branch, derived afresh from git, GitHub PR
 milestones and CI. Nothing is stored.
 
 A commit of main within the lookback window is pending if the target has
 neither its subject nor a "cherry picked from" trailer naming it. The user's local
 target branch counts too, so that picks not pushed yet aren't repeated. A milestone
-N.x on its PR means branch_Nx and every later line need the commit.
+N.x on its PR means branch_Nx and every later stable branch need the commit.
 
-The newest release line is cherry-picked from main. An older one is picked from
-the next newer line's copy, which may already carry adaptations, and is gated on
-that line's CI.
+The newest stable branch is cherry-picked from main. An older one is picked from
+the next newer one's copy, which may already carry adaptations, and is gated on
+that branch's CI.
 
 Output (stdout): the plan as Markdown, ready to show the user. But if there are
 suspects, prints those instead: compare each with its matches, then get the plan
@@ -391,7 +391,7 @@ def save(data, path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--target", help="release line, e.g. branch_12x; default: the newest")
+    parser.add_argument("--target", help="stable branch, e.g. branch_12x; default: the newest")
     parser.add_argument("--weeks", type=int, default=6, help="lookback window")
     parser.add_argument("--skip-ci-filter", action="store_true", help="treat every commit as passed")
     parser.add_argument("--ignore-ci-jobs", default="", help="comma-separated, see ci-status.py")
@@ -417,11 +417,11 @@ def main():
         parser.error("--json is required")
 
     bc.git("fetch", bc.upstream_remote())
-    lines = bc.release_lines()
-    target = bc.debase(args.target) if args.target else lines[0]
-    if target not in lines:
-        parser.error(f"--target must be one of: {', '.join(lines)}")
-    source = bc.pick_source(target, lines)
+    branches = bc.stable_branches()
+    target = bc.debase(args.target) if args.target else branches[0]
+    if target not in branches:
+        parser.error(f"--target must be one of: {', '.join(branches)}")
+    source = bc.pick_source(target, branches)
     chain = source if source != "main" else None
 
     commits = bc.source_commits(bc.qualify("main"), f"{args.weeks} weeks ago")

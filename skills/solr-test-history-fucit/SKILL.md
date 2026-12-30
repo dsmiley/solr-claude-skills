@@ -106,7 +106,7 @@ for row in csv.reader(sys.stdin):
         c[m.group(1) if m else "?"] += 1
     print(f"{row[0]}.{row[1]}: {row[3]}/{row[4]}  by-branch: {dict(c)}")'
 ```
-Compare against per-branch *run counts* (fucit has none — use Develocity per-branch tags via the solr-test-history-develocity skill) before concluding one branch is flakier: main's jobs run far more often than release-branch jobs.
+Compare against per-branch *run counts* (fucit has none — use Develocity per-branch tags via the solr-test-history-develocity skill) before concluding one branch is flakier: main's jobs run far more often than stable-branch jobs.
 
 ## Caveats
 

@@ -13,8 +13,8 @@ Backport commits from `main` to a stable branch (initially `branch_10x`) every d
 
 ### Non-goals
 
-- No PR per commit on `apache/solr`. It gets one draft batch PR per target; escalation PRs live in the fork (`dsmiley/solr`).
-- No bot push to `apache/solr` (this would need an ASF INFRA conversation; see Phase 4).
+- No PR per commit on `apache/solr`. It gets one draft batch PR per target; escalation PRs live in the fork (`dsmiley/solr`) unless dev@ agrees to have them on `apache/solr` (section 13).
+- No bot push to `apache/solr`: the bot account has no write access there, and a committer lands every batch.
 - No local test suite: CI on the batch PR tests each batch. Moving the run itself to the cloud comes later (section 3).
 
 ## 2. Principles
@@ -31,11 +31,39 @@ Backport commits from `main` to a stable branch (initially `branch_10x`) every d
 | Component | Where | Role |
 |---|---|---|
 | Bot repo | `dsmiley/solr-backport-bot` (new) | Scheduled workflow + scripts + the skill. Scheduled workflows only run from a repo's default branch, and GitHub disables them after 60 days of inactivity, so keeping the driver out of the fork avoids divergent workflow files on the fork's default branch. |
-| Fork | `dsmiley/solr` | Holds `branch_10x` (synced from apache), bot branches (including batch branches), escalation PRs, and labels. |
+| Fork | `dsmiley/solr` | Holds `branch_10x` (synced from apache), escalation branches and PRs, and their labels. Batch branches go to the fork of the bot account. |
 | Upstream | `apache/solr` | Source of commits, home of the batch PR and its CI, and the push target. Only the operator pushes to it. |
+| Bot account | [`@solrbot`](https://github.com/solrbot) | Author of every bot PR, branch, comment and label (see "Bot account"). |
 | LLM | Claude Code headless in the bot workflow | Conflict resolution and classification. Only invoked when a cherry-pick conflicts. |
 
-Secrets in the bot repo: Anthropic API key, and a PAT scoped to the fork (contents, pull requests, issues, workflows).
+Secrets in the bot repo: Anthropic API key, and the bot account's token.
+
+### Bot account
+
+Jan Høydahl (`@janhoy`), who manages `@solrbot`, has offered it for this automation. Renovate already uses it. The bot does the talking; a committer does the landing.
+
+| Action | Account |
+|---|---|
+| Push `backport/...` branches; open, update and close PRs; comment, review and label | `@solrbot` |
+| Read from git and GitHub | the operator |
+| Decide escalation PRs | any Solr committer |
+| Push to `apache/solr` (`land.py`) | the operator |
+
+- **Access.** `.asf.yaml` lists it as a collaborator on `apache/solr`, which gives it the triage role: it can label, set milestones and close PRs, but not push. Keep it that way, so that a leaked token cannot change Solr's branches.
+- **Fork.** Branches for PRs on `apache/solr` go to its existing fork, `solrbot/apache-_-solr`, beside Renovate's. Its PRs allow maintainer edits, so committers can push fixes to them.
+- **Escalation PRs in `dsmiley/solr`** (until they move) need `@solrbot` as a collaborator there, to push branches and set labels.
+- **Token.** Its own token, separate from Renovate's, so that either can be revoked alone. Probably a classic one with `public_repo` and `workflow` (needed to push branches containing workflow changes), since fine-grained tokens are believed not to support outside collaborators; verify.
+- **Local use.** The operator adds it with `gh auth login` as a second account and keeps their own active. A small wrapper script runs a single `gh` or `git push` command with the token from `gh auth token --user <bot>`. Only the bot's writes go through it. `land.py` never does.
+- **Configuration.** The account and its fork are config values. Without them, the skill writes as the operator, as it does today.
+- **PR cap.** `.asf.yaml` allows 7 open PRs per contributor without write access. Drafts don't count, and all backport PRs are drafts. If drafts are counted later (`include_drafts`), make an exception for the account.
+- **Preface.** Bot text keeps starting with `🤖 backport-bot:`, since Renovate shares the account.
+
+This also lets an operator review an escalation PR for a commit they merged. GitHub does not let an author approve their own PR, so today they need the label override (section 4).
+
+To settle before using it:
+
+- **Profile.** Its bio says it files dependency PRs and is not an official Solr PMC effort. Ask Jan to update it.
+- **Announcement.** Name the account in the dev@ proposal.
 
 ### Branch pairs
 
@@ -52,7 +80,7 @@ The long-term aim is for the Apache project to own this, so any committer can ru
 - **Shared notifications.** The 4-week alert notifies a configured destination (a GitHub team), not a named person.
 - **Approvers.** The allowlist can be a committer team once ownership moves to the project, in addition to the original merger.
 - **Home of the code.** The skill, config, bot workflow and this plan eventually live in an Apache-owned repository (the bot repo, or `dev-docs/` in `apache/solr`), reviewed like any other project code. The plan and skill should avoid per-user paths such as `~/.claude/...`.
-- **Secrets.** An Apache-owned bot repo uses INFRA-managed secrets for the LLM key and a bot token. Local operators use their own `gh` auth and API key.
+- **Secrets.** An Apache-owned bot repo uses INFRA-managed secrets for the LLM key and a bot token. Local operators use their own `gh` auth and API key, plus the bot account's token.
 
 ## 4. State model
 
@@ -122,7 +150,7 @@ Local-equivalent gate: compile, `tidy` check and `check -x test` on the bot bran
 
 ### Daily batch
 
-- One **draft** PR against `apache/solr:<target>`, from `backport/batch/<target>/<date>` in the staging fork. Draft disables the merge button: a squash would destroy the `-x` commits.
+- One **draft** PR against `apache/solr:<target>`, from `backport/batch/<target>/<date>` in the bot account's fork. Draft disables the merge button: a squash would destroy the `-x` commits.
 - Its commits are the clean, easy and approved backports, one each. The body lists them with their classification, and the held commits.
 - The existing `pull_request` workflows test it, path-filtered over the whole batch. A batch may skip suites; Jenkins is the backstop.
 - This costs one CI run per batch on the shared ASF queue.
@@ -138,6 +166,8 @@ On a failed check:
 Cross-commit breakage (a commit that needs a held predecessor) surfaces here and is handled the same way.
 
 ## 8. Escalation
+
+An escalation PR is always a **draft**: it is for deciding, not for merging, which would lose the `-x` trailer. Reviews work the same on a draft, and the stale-PR workflow on `apache/solr` skips drafts.
 
 Escalation PR (fork, base `branch_10x`) body:
 
@@ -249,6 +279,7 @@ Milestones are incremental. Each is useful on its own and moves one more piece o
 | Milestone | Scope | Done when |
 |---|---|---|
 | 1. Exception PRs for backportability | Conflicts classified hard (section 6) become escalation PRs on the fork, and the PRs and labels hold the state (section 4), replacing the state file. Easy cases follow the existing local flow, with tests run locally. | Escalation PRs read well and discovery is idempotent across repeated runs; then enable `@`-mentions |
+| 1b. Bot account | Escalation PRs and `bp:blocked` comments and labels are written by `@solrbot` (section 3). | One escalation PR and one blocked comment posted by it, and discovery reads both |
 | 2. Batch PR on `apache/solr` | CI tests the batch, `land.py` pushes it (sections 7 and 9). | A batch lands from a background watch, and one left open lands on the next run |
 | 3. Test failures create exception PRs | A commit at fault for a failed batch check is dropped from the batch and escalated (section 7). | Flakes are told apart from real failures, and implicated commits are escalated correctly |
 | Later (TBD) | Branch notes skill: seeding and then auto-proposed entries (see "Branch notes skill"); JIRA resolution automation (see "JIRA resolution"); the bot repo with on-demand and scheduled runs and shared notifications (section 3); auto-resolve of long-held low-risk commits; more branch pairs; Apache-owned staging repo; a bot-identity push to `apache/solr` (needs INFRA, outside this plan) | |
@@ -264,7 +295,7 @@ The run keeps building on the local `<target>`, so picking and conflict handling
    - D4b, D5: drop the local precommit and test runs; keep the per-commit compile check.
    - D6, D7: push to the batch branch, open or update the draft PR, ask "push when green?", watch, land.
    - Remove `test_all_command` from the config.
-4. **`apache/solr` workflows:** skip PR Signal, labeler, PR triage and merge-ready for `backport/batch/` heads (`if: !startsWith(github.head_ref, 'backport/batch/')` or the `workflow_run` equivalent). `pull_request` workflows are read from the target branch, `workflow_run` ones from `main`. Check whether changelog validation passes on a batch.
+4. **`apache/solr` workflows:** skip PR Signal, labeler, PR triage and merge-ready for `backport/batch/` heads (`if: !startsWith(github.head_ref, 'backport/batch/')` or the `workflow_run` equivalent). `pull_request` workflows are read from the target branch, `workflow_run` ones from `main`. PR triage and changelog validation already skip PRs by `@solrbot`; check that both do for a batch.
 5. **Trial:** one small batch, confirming which checks run, that GitHub marks the PR merged, and whether any bot comments on the draft.
 
 ## 12. Risks and mitigations
@@ -276,13 +307,13 @@ The run keeps building on the local `<target>`, so picking and conflict handling
 - **Cost.** The LLM runs only on conflicts. Each batch PR costs a CI run on the shared ASF queue.
 - **Spam to committers.** One PR per escalated commit, a bounded nudge schedule, and a single digest in the run report.
 - **A backport falls through the cracks.** Mitigation: the reconciliation invariant and the guards in "No commit falls through the cracks".
-- **Secrets exposure.** Fork-scoped PAT only, with no apache credentials in the bot repo.
+- **Secrets exposure.** The bot repo holds only the bot account's token, which cannot push to `apache/solr`. That token can still act on Renovate's PRs and branches.
 
 ## 13. Open questions
 
 Nothing blocks milestone 2. Decided along the way:
 
-- Open: escalation PRs live in the fork; moving them to `apache/solr` is proposed on dev@.
+- Open: escalation PRs live in the fork; moving them to `apache/solr` is proposed on dev@. With the bot account, the move is mostly a configuration change.
 - The bot repo exists only for scheduling and is built last (section 11).
 - Any source/target pair is supported by configuration; `main` to `branch_10x` is the first.
 - The skills keep no state file, and an existing `solr-backport-state.json` is ignored. The lookback window makes migrating it unnecessary; some entries could become escalation PRs later if useful.

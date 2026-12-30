@@ -2,7 +2,7 @@
   "$schema": "https://anthropic.com/claude-code/plugin.schema.json",
   "name": "solr-dev",
   "version": "0.1.0",
-  "description": "Claude Code skills for Apache Solr development: backporting to release branches, CI failure triage, and branch commit messages.",
+  "description": "Claude Code skills for Apache Solr development: backporting to stable branches, CI failure triage, and branch commit messages.",
   "author": {
     "name": "David Smiley",
     "url": "https://github.com/dsmiley"

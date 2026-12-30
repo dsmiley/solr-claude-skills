@@ -1,6 +1,6 @@
 ---
 name: backport-discover
-description: Report-only backport status for Apache Solr -- what /backport would do now to a release branch, plus what is held, waiting on CI or a milestone, or needs a manual backport. Changes nothing. Use when the user wants to see what's ready to backport or check backport status.
+description: Report-only backport status for Apache Solr -- what /backport would do now to a stable branch, plus what is held, waiting on CI or a milestone, or needs a manual backport. Changes nothing. Use when the user wants to see what's ready to backport or check backport status.
 user_invocable: true
 argument-hint: "[--target <branch>] [--ignore-ci-jobs <names>]"
 ---

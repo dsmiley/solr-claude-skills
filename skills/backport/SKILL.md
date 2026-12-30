@@ -1,27 +1,28 @@
 ---
 name: backport
-description: Backport commits from a source branch (default main) to a release branch, with LLM-assisted merge-conflict resolution (commits needing judgement go to PRs on your fork for a committer to review) and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Two modes -- give it explicit commit hashes to cherry-pick exactly those (no CI check, caller's responsibility); give it no args to discover what is pending and CI-safe, announce it, and backport all of it without asking. Examples - "/backport deadbeef", "/backport deadbeef cafebabe", "/backport --from branch_12x abcd1234", "/backport".
+description: Backport commits from a source branch (default main) to a stable branch, with LLM-assisted merge-conflict resolution (commits needing judgement go to PRs on your fork for a committer to review) and a two-phase test runner (local compile+lint, then the full test suite via a configurable command). Two modes -- give it explicit commit hashes to cherry-pick exactly those (no CI check, caller's responsibility); give it no args to discover what is pending and CI-safe, announce it, and backport all of it without asking. Examples - "/backport deadbeef", "/backport deadbeef cafebabe", "/backport --from branch_12x abcd1234", "/backport".
 user_invocable: true
 argument-hint: "[--from <source-branch>] <commit-hash> [<commit-hash> ...]  |  [<target-branch>] [--ignore-ci-jobs <names>]"
 ---
 
 # backport
 
-Drive the backport flow for Apache Solr commits from `main` to a release branch. Sister to the
+Drive the backport flow for Apache Solr commits from `main` to a stable branch. Sister to the
 manual `dev-tools/scripts/cherrypick.sh` -- same idea, but with conflict-resolution help and a
 configurable test runner.
 
 Repo root is assumed to be the current working directory and to be the Solr checkout.
 
 `<upstream>` in the git commands below is the name of the git remote pointing at `apache/solr`
-(commonly `apache`, `origin` or `upstream`). A **release line** is one of its `branch_<N>x`
-branches. Resolve both once at the start of the run:
+(commonly `apache`, `origin` or `upstream`). A **stable branch** is one of its
+`branch_<N>x` branches (`branch_<N>_<M>` is a release branch, which discovery
+never targets). Resolve both once at the start of the run:
 
 ```bash
 python3 ${CLAUDE_PLUGIN_ROOT}/skills/backport-discover/scripts/backport_common.py
 ```
 
-It prints the remote's name, then the release lines, newest first. It fails if no remote points
+It prints the remote's name, then the stable branches, newest first. It fails if no remote points
 there -- stop and tell the user.
 
 ## Configuration
@@ -61,9 +62,9 @@ milestones and escalation PRs.
 
 ### T1. Target branch
 
-The release line given as an argument, if any. Otherwise from `git branch --show-current`: a release
-line -> that one; `main` -> the newest release line; anything else -> `AskUserQuestion` (header
-"Target branch", the release lines, newest first). One target per run. Targets are bare names;
+The stable branch given as an argument, if any. Otherwise from `git branch --show-current`: a stable
+branch -> that one; `main` -> the newest stable branch; anything else -> `AskUserQuestion` (header
+"Target branch", the stable branches, newest first). One target per run. Targets are bare names;
 qualify with `<upstream>/` only in git commands.
 
 ### T2. Discover
@@ -188,7 +189,7 @@ git cherry-pick --abort 2>/dev/null; git reset -q --hard && git switch <target> 
    ```bash
    git log --oneline HEAD --grep "SOLR-XXXXX"
    ```
-   The same fix is often landed on release branches via a *separate PR* (different `(#NNNN)`
+   The same fix is often landed on stable branches via a *separate PR* (different `(#NNNN)`
    suffix, so subject-matching missed it). A telltale sign is a conflict where the HEAD side
    already contains the incoming feature's code. If found: drop the side branch, record as
    `already-applied` (note the existing SHA/PR), and continue to the next commit. Do
@@ -279,7 +280,7 @@ merge does not: a commit whose diff applies without conflict markers, but refere
 doesn't exist on the target branch (e.g. a Lucene method/constant added after the target branch's
 pinned Lucene version, or any other cross-branch API drift). Because the merge itself is clean,
 nothing in D4 surfaces this -- only actually compiling does. This is most likely across branches
-with real architectural/dependency differences (e.g. `main` to a line two majors older), less likely between
+with real architectural/dependency differences (e.g. `main` to a stable branch two majors older), less likely between
 adjacent, closely-tracked branches.
 
 On failure in the commit just picked:
@@ -472,8 +473,8 @@ Only once D7 found the commits pushed. Collect the JIRA keys, then, if the user 
 in the user's browser for the user to set its **Fix Version** and resolve.
 
 For each `SOLR-\d+` key among the backported subjects, it is fully backported when every
-release branch its PR milestone requires has it: the current target, plus for each other required
-line `git log <upstream>/branch_<N>x --oneline --grep "SOLR-NNNN"` has a hit. Direct mode skips
+stable branch its PR milestone requires has it: the current target, plus for each other required
+branch `git log <upstream>/branch_<N>x --oneline --grep "SOLR-NNNN"` has a hit. Direct mode skips
 that check and treats every key as a candidate.
 
 If the list is non-empty, ask for the approval below.
@@ -496,11 +497,11 @@ Then print the reminder:
 > Opened <N> JIRA issue(s). For each: confirm or add the **Fix Version** for the next release that
 > will ship from `<target>`, then resolve as **Fixed** if it isn't already.
 
-Discovery mode prepends: "These are fully backported across every release line their milestone
+Discovery mode prepends: "These are fully backported across every stable branch their milestone
 requires: `<comma-separated keys>`."
 
-If the list is empty, say nothing -- most batches won't complete every required line in one pass
-(a commit whose milestone is an older line's still needs that line before it's truly done), so silence here is the normal case, not a sign something's wrong. In Direct
+If the list is empty, say nothing -- most batches won't complete every required branch in one pass
+(a commit whose milestone is an older stable branch's still needs that branch before it's truly done), so silence here is the normal case, not a sign something's wrong. In Direct
 mode, empty means no `SOLR-` keys were present in the subjects.
 
 This is the last step.
@@ -663,14 +664,15 @@ any unpushed commit of this batch it depends on in the PR):
 git rebase --onto <upstream>/<target> <target> <branch>
 git push <escalation_remote> <upstream>/<target>:refs/heads/<target>   # fast-forward the fork
 git push <escalation_remote> <branch>
-gh pr create --repo <fork> --base <target> --head <branch> --label bp:needs-input --title "[backport <target> #<N>] <subject without its trailing (#N)>" --body-file <file>
+gh pr create --draft --repo <fork> --base <target> --head <branch> --label bp:needs-input --title "[backport <target> #<N>] <subject without its trailing (#N)>" --body-file <file>
 gh api repos/<fork>/pulls/<number>/reviews --method POST --input <review.json>
 git switch <target>
 git branch -D <branch>
 ```
 
-Add `--draft` to `gh pr create` if conflict markers remain. Record `escalated` and continue with the next commit. No
-`@`-mentions anywhere. The body holds facts and instructions:
+The PR is always a draft: it is for deciding, never for merging, which would lose the `-x` line. If
+conflict markers remain, say so in its **Question**. Record `escalated` and continue with the next
+commit. No `@`-mentions anywhere. The body holds facts and instructions:
 
 ```
 🤖 backport-bot: this backport to `<target>` needs your decision.
@@ -691,6 +693,9 @@ Answer by submitting a review ("Files changed" tab, "Review changes"):
 - **Request changes** -- do **not** backport it (or you'll do it yourself).
 
 You may also commit to this branch, if you have write access to this fork.
+
+This PR stays a draft. Please don't merge it: once approved, the commit lands with the next batch of
+backports, and this PR is then closed.
 
 **AI recommendation:** <approve / change / decline>, <confidence>. Analysis is in the review below.
 
