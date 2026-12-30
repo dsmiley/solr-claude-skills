@@ -173,7 +173,7 @@ the script keeps every conflict on a side branch.
 
 - `clean` -- committed on `<target>`. Run D4a.
 - `docs-merged` -- committed on `<target>`: the only conflicts were separate blocks that both
-  sides added to `.adoc` files, and both are kept. Run D4a.
+  sides added to `.adoc`, `.md` or `.txt` files, and both are kept. Run D4a.
 - `already-applied` -- nothing to add. Record it and continue.
 - `conflict` -- you are now on the side `branch`, with the conflict in the tree; `<target>` is
   untouched.

@@ -43,13 +43,13 @@ class PickTest(unittest.TestCase):
             ({"result": "conflict", "branch": branch, "files": ["file"]}, head, branch),
             (result, self.git("rev-parse", "target"), self.git("branch", "--show-current")))
 
-    def pick_doc(self, base, theirs, ours):
-        """Pick a change of page.adoc from base to theirs onto a target having ours."""
-        self.commit(base, "doc", name="page.adoc")
-        self.git("switch", "-q", "-c", "doc-main")
-        change = self.commit(theirs, "docs (#2)", name="page.adoc")
+    def pick_doc(self, base, theirs, ours, name="page.adoc"):
+        """Pick a change of name from base to theirs onto a target having ours."""
+        self.commit(base, "doc", name=name)
+        self.git("switch", "-q", "-C", "doc-main")
+        change = self.commit(theirs, "docs (#2)", name=name)
         self.git("switch", "-q", "target")
-        self.commit(ours, "other docs", name="page.adoc")
+        self.commit(ours, "other docs", name=name)
         return self.pick("pick", change, "target")
 
     def test_added_doc_blocks_are_both_kept(self):
@@ -57,6 +57,12 @@ class PickTest(unittest.TestCase):
         self.assertEqual(
             ({"result": "docs-merged", "files": ["page.adoc"]}, "a\n\nours\n\ntheirs\n\nz\n", ""),
             (result, (self.dir / "page.adoc").read_text(), self.git("status", "--porcelain")))
+
+    def test_markdown_and_text_count_as_docs(self):
+        for name in ("page.md", "page.txt"):
+            with self.subTest(name):
+                result = self.pick_doc("a\n\nz", "a\n\ntheirs\n\nz", "a\n\nours\n\nz", name)
+                self.assertEqual({"result": "docs-merged", "files": [name]}, result)
 
     def test_edited_doc_line_is_a_conflict(self):
         result = self.pick_doc("a\n\nold\n\nz", "a\n\ntheirs\n\nz", "a\n\nours\n\nz")

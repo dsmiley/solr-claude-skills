@@ -2,7 +2,7 @@
 """Cherry-pick for the backport skill: anything needing edits happens off the target branch.
 
   pick.py pick <sha> <target>  -- on <target>: commit a clean pick there, or one whose only
-      conflicts are separate .adoc blocks added at the same spot, keeping both. On any other
+      conflicts are separate .adoc/.md/.txt blocks added at the same spot, keeping both. On any other
       conflict, leave <target> untouched and re-create it on a side branch.
   pick.py reopen <target>      -- take the last pick off <target> onto a side branch,
       uncommitted, so it can be fixed and committed again with the same author.
@@ -48,6 +48,9 @@ def unmerged():
     return out("diff", "--name-only", "--diff-filter=U").splitlines()
 
 
+DOC_SUFFIXES = {".adoc", ".md", ".txt"}
+
+
 def keep_both(text):
     """text with both sides of every hunk, ours first; None unless each hunk is two separate
     blocks, sharing no line, added where the base had nothing."""
@@ -73,7 +76,7 @@ def merge_docs(files):
     merged = {}
     for name in files:
         path = pathlib.Path(name)
-        if path.suffix != ".adoc" or not path.is_file():
+        if path.suffix not in DOC_SUFFIXES or not path.is_file():
             return False
         merged[path] = keep_both(path.read_text(encoding="utf-8"))
         if merged[path] is None:
